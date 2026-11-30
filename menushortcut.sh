@@ -211,7 +211,7 @@ main_menu() {
             ;;
         2)
             if [ $SCRIPT_EXISTS -eq 0 ]; then
-Use code with caution.
+
 echo "❌ Error: Target deployment stack not found! Redirecting..."
 sleep 1.5; main_menu
 else
