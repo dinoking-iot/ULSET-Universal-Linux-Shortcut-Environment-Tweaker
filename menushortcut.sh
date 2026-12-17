@@ -1,235 +1,1541 @@
-#!/bin/bash
-
+#!/usr/bin/env bash
 # ==============================================================================
-# PROJECT: Universal Linux Shortcut Environment Tweaker (ULSET)
-# VERSION: 2026.10.16_v7 (Bugfix Verified)
-# TARGET: BigLinux (Priority), Arch, Debian, Ubuntu, Mint, Fedora, Zorin, Deepin
-# PURPOSE: Silent Cross-Platform Context Shortcut Service (Preserving Stock Wine)
+# ULSET - "Send to Desktop"   (Universal Linux Shortcut Environment Tool)
+# VERSION : 2026.12.10_v12   (shares the v17 launcher engine with send_to_startmenu.sh)
+# TARGET  : BigLinux (priority), Arch/Manjaro, Ubuntu/Debian/Mint/Zorin/Deepin, Fedora,
+#           openSUSE | right-click action for Dolphin (KDE Plasma) | Wayland and X11
+#
+# WHAT IT DOES / TÁC DỤNG
+#   Adds a right-click action "Send to Desktop" that creates a desktop icon for any
+#   file, folder, script or Windows program:
+#     * Windows GAME (.exe)  -> runs with PROTON  (umu-launcher / GE-Proton, no Steam needed)
+#     * Windows APP / installer (.exe .msi .bat .lnk) -> runs with WINE
+#     * every game, Sky-Fighter / Ace Online included, goes to PROTON (Wine is one click away)
+#     * no Proton on the PC -> games run with Wine; no Wine either -> a clear message
+#   Works on a PC that has neither Wine nor Proton: it adds the missing pieces
+#   (add-only, never upgrades, never removes anything).
+#
+# TROUBLESHOOTING / XỬ LÝ SỰ CỐ (game opens but the screen is black)
+#   1. Add a rule to ~/.config/ulset/games.conf:  <glob> renderer=wined3d   (WineD3D instead of DXVK)
+#   2. or  <glob> engine=wine   (run that program with Wine).
+#   3. Diagnose:  ~/.local/bin/ulset-launch --diag --kind game /path/game.exe
+#      (shows GPU / Direct3D / DXVK info on screen, writes ~/Documents/ULSET_Logs/...)
+#   4. Per-game rules without touching the script:  ~/.config/ulset/games.conf
+#        */MyGame/*   engine=wine            (or engine=proton)
+#        */MyGame/*   renderer=wined3d  env=DXVK_HUD=fps
+#
+# CLI: menushortcut.sh [--yes] --install | --uninstall | --status | --help
 # ==============================================================================
+set -u
 
-# --- [ 1. INITIALIZATION & LOGGING CONFIGURATION / KHỞI TẠO & GHI NHẬT KÝ ] ---
-LOG_DIR="$HOME/Documents/ULSET_Logs"
-LOG_FILE="$LOG_DIR/menushortcut_system.log"
-AI_HISTORY_FILE="$LOG_DIR/ai_shortcut_patch_history.json"
-mkdir -p "$LOG_DIR"
+ACTION=""
+ASSUME_YES=0
+for _a in "$@"; do
+    case "$_a" in
+        --yes|-y)                     ASSUME_YES=1 ;;
+        --install)                    ACTION=install ;;
+        --uninstall|--remove|--purge) ACTION=uninstall ;;
+        --status)                     ACTION=status ;;
+        --help|-h)                    ACTION=help ;;
+        *) echo "Unknown option / Tùy chọn không hợp lệ: $_a" >&2; exit 2 ;;
+    esac
+done
 
-# Append all runtime events into separate project logfile / Ghi toàn bộ tiến trình vào file log riêng
-exec > >(tee -a "$LOG_FILE") 2>&1
-
-ERROR_COUNT=0
-OS_FAMILY="unknown"
-DE_ENV="unknown"
-DISPLAY_SERVER="unknown"
-CURRENT_USER=$(whoami)
-
-log_error() {
-    ((ERROR_COUNT++))
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ERROR] $1" >> "$LOG_FILE"
-}
-
-# --- [ 2. ENVIRONMENT DETECTION / KIỂM TRA MÔ TRƯỜNG HỆ THỐNG ] ---
-detect_environment() {
-    if [ -f /etc/os-release ]; then
-        . /etc/os-release
-        case "$ID" in
-            biglinux|arch|manjaro) OS_FAMILY="arch" ;;
-            ubuntu|debian|mint|zorin|deepin) OS_FAMILY="debian" ;;
-            fedora) OS_FAMILY="fedora" ;;
-            *) OS_FAMILY="arch" ;;
-        esac
-    fi
-    [ "$XDG_SESSION_TYPE" = "wayland" ] || [ "$WAYLAND_DISPLAY" != "" ] && DISPLAY_SERVER="Wayland" || DISPLAY_SERVER="X11"
-    [ "$XDG_CURRENT_DESKTOP" != "" ] && DE_ENV="$XDG_CURRENT_DESKTOP"
-}
-detect_environment
-
-# --- [ 3. GUI CHECK & FORCED TERMINAL SPAWN / ĐIỀU HƯỚNG MỞ CỬA SỔ TERMINAL ] ---
-if [ ! -t 0 ]; then
-    if command -v konsole &> /dev/null; then exec konsole -e "$0" "$@";
-    elif command -v qterminal &> /dev/null; then exec qterminal -e "$0" "$@";
-    elif command -v gnome-terminal &> /dev/null; then exec gnome-terminal -- "$0" "$@";
-    elif command -v xterm &> /dev/null; then exec xterm -e "$0" "$@"; fi
+if [[ $(id -u) -eq 0 ]]; then
+    echo "Please run as your normal user, not root. / Hãy chạy bằng người dùng thường, không dùng root." >&2
+    exit 1
 fi
 
-MENU_FILE="$HOME/.local/share/kio/servicemenus/send_to_desktop.desktop"
-
-# --- [ 4. ANTI-SPAM UNIVERSAL NOTIFICATION / HỆ THỐNG THÔNG BÁO KHÔNG SPAM ] ---
-send_notification() {
-    local title="$1"
-    local message="$2"
-    local urgency="${3:-normal}"
-    
-    echo ">> [NOTIFICATION] $title: $message"
-    
-    if command -v notify-send &> /dev/null; then
-        notify-send -u "$urgency" -a "ULSET" "$title" "$message"
-    elif command -v kdialog &> /dev/null; then
-        kdialog --title "$title" --passivepopup "$message" 4 2>/dev/null
-    fi
-}
-
-show_loading() {
-    local pid=$1
-    local delay=0.1
-    local spinstr='|/-\'
-    while [ "$(ps a | awk '{print $1}' | grep $pid)" ]; do
-        local temp=${spinstr#?}
-        printf " [%c]  " "$spinstr"
-        local spinstr=$temp${spinstr%"$temp"}
-        sleep $delay
-        printf "\b\b\b\b\b\b"
+# --- [ 1. OPEN A TERMINAL WHEN LAUNCHED FROM A FILE MANAGER ] ----------------
+respawn_in_terminal() {
+    local self t
+    self=$(readlink -f "$0")
+    export ULSET_TERMINAL_SPAWNED=1
+    for t in konsole gnome-terminal kgx xfce4-terminal mate-terminal lxterminal qterminal \
+             deepin-terminal tilix alacritty kitty xterm x-terminal-emulator; do
+        command -v "$t" >/dev/null 2>&1 || continue
+        case $t in
+            gnome-terminal)             exec "$t" -- "$self" ;;
+            xfce4-terminal|mate-terminal) exec "$t" -x "$self" ;;
+            kitty)                      exec "$t" "$self" ;;
+            *)                          exec "$t" -e "$self" ;;
+        esac
     done
-    printf "    \b\b\b\b"
+    return 1
+}
+if [[ -z $ACTION && ! -t 0 && -z ${ULSET_TERMINAL_SPAWNED:-} ]]; then
+    respawn_in_terminal || true
+fi
+
+# ==============================================================================
+# [ 2. SHARED LIBRARY ]  Written to ~/.local/share/ulset/lib and sourced by the
+#      main script AND by every helper, so logging/notifications behave the same.
+#      Thư viện dùng chung: ghi log, thông báo chống spam, phát hiện hệ thống.
+# ==============================================================================
+LIB_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/ulset/lib"
+LIB_FILE="$LIB_DIR/ulset-common.sh"
+
+write_lib() {
+    mkdir -p "$LIB_DIR" || return 1
+    local tmp
+    tmp=$(mktemp "$LIB_FILE.XXXXXX") || return 1
+    cat > "$tmp" <<'LIB_EOF'
+# shellcheck shell=bash
+# ulset-common.sh - generated by ULSET. Do not edit; re-run Install to regenerate.
+ULSET_VERSION="2026.12.10_v17"
+ULSET_APP="ULSET"
+
+ULSET_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+ULSET_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+ULSET_HOME_DIR="$ULSET_DATA_HOME/ulset"
+ULSET_ICON_DIR="$ULSET_HOME_DIR/icons"
+ULSET_APPS_DIR="$ULSET_DATA_HOME/applications"
+ULSET_BIN_DIR="$HOME/.local/bin"
+ULSET_HELPER="$ULSET_BIN_DIR/ulset-create-shortcut"
+ULSET_LAUNCHER="$ULSET_BIN_DIR/ulset-launch"
+ULSET_DAEMON="$ULSET_BIN_DIR/ulset-daemon"
+
+# Logs live in the user's Documents folder (localized name supported).
+_docs=$(xdg-user-dir DOCUMENTS 2>/dev/null)
+[[ -n $_docs && $_docs != "$HOME" ]] || _docs="$HOME/Documents"
+ULSET_LOG_DIR="$_docs/ULSET_Logs"
+ULSET_LOG="$ULSET_LOG_DIR/menushortcut_system.log"
+ULSET_PATCH_FILE="$ULSET_LOG_DIR/ai_shortcut_patch_history.json"
+unset _docs
+
+# Runtime state: tmpfs, wiped by reboot/logout -> daemon "lives until reboot".
+if [[ -n ${XDG_RUNTIME_DIR:-} && -d ${XDG_RUNTIME_DIR:-} ]]; then
+    ULSET_RUN="$XDG_RUNTIME_DIR/ulset"
+else
+    ULSET_RUN="/tmp/ulset-$(id -u)"
+fi
+mkdir -p "$ULSET_LOG_DIR" "$ULSET_RUN" 2>/dev/null
+chmod 700 "$ULSET_RUN" 2>/dev/null
+
+ULSET_ERRORS=0
+
+ulset_have()   { command -v "$1" >/dev/null 2>&1; }
+ulset_detach() { setsid -f "$@" </dev/null >/dev/null 2>&1 || { nohup setsid "$@" </dev/null >/dev/null 2>&1 & }; return 0; }
+
+# --- logging (timestamped) ----------------------------------------------------
+ulset_log() {   # ulset_log LEVEL message...
+    local lvl=$1; shift
+    [[ $lvl == ERROR ]] && ULSET_ERRORS=$((ULSET_ERRORS + 1))
+    [[ -d $ULSET_LOG_DIR ]] || mkdir -p "$ULSET_LOG_DIR" 2>/dev/null
+    printf '[%(%Y-%m-%d %H:%M:%S)T] [%s] %s\n' -1 "$lvl" "$*" 2>/dev/null >> "$ULSET_LOG"
+    return 0
 }
 
-# --- [ 5. REBOOT-PERSISTENT LOGGING DAEMON / DAEMON THEO DÕI GỠ LỖI ] ---
-spawn_logging_daemon() {
-    if ! pgrep -f "ulset_shortcut_daemon" > /dev/null; then
-        (
-            exec -a ulset_shortcut_daemon bash -c '
-            while true; do
-                if journalctl --since "30 seconds ago" 2>/dev/null | grep -Ei "proton|wine|kernel|dmesg" >> "'"$LOG_FILE"'" 2>/dev/null; then
-                    echo "[$(date)] [DAEMON] Log state updated for shortcut system interaction." >> "'"$LOG_FILE"'"
-                fi
-                sleep 30
-            done'
-        ) &
-        echo "[INIT] Dynamic background logger daemon spawned successfully." >> "$LOG_FILE"
+ulset_rotate_log() {   # keep the log under ~10 MB (one previous copy kept)
+    local size
+    size=$(stat -c %s "$ULSET_LOG" 2>/dev/null || echo 0)
+    if (( size > 10485760 )); then
+        mv -f "$ULSET_LOG" "$ULSET_LOG.1" 2>/dev/null && ulset_log INFO "Log rotated; previous copy: menushortcut_system.log.1"
+    fi
+    return 0
+}
+
+# Reads stdin, appends to the log with a rate limit (default 20 lines/second).
+ulset_pipe_log() {   # ulset_pipe_log <TAG> [max-per-second]
+    local tag=$1 max=${2:-20} line now sec=0 cnt=0 dropped=0
+    while IFS= read -r line; do
+        printf -v now '%(%s)T' -1
+        if [[ $now != "$sec" ]]; then
+            (( dropped > 0 )) && ulset_log INFO "[$tag] ... $dropped more line(s) suppressed (rate limit)"
+            sec=$now; cnt=0; dropped=0
+        fi
+        if (( ++cnt <= max )); then ulset_log LOG "[$tag] $line"; else dropped=$((dropped + 1)); fi
+    done
+    (( dropped > 0 )) && ulset_log INFO "[$tag] ... $dropped more line(s) suppressed (rate limit)"
+    return 0
+}
+
+# --- anti-spam notifications --------------------------------------------------
+# One notification slot per <tag>: a new message REPLACES the previous one
+# (same id) instead of stacking, and an identical message that is still on
+# screen is skipped. Optional progress bar via the "value" hint.
+ulset_notify() {   # ulset_notify <tag> <title> <message> [urgency] [timeout_ms] [progress 0-100]
+    local tag=$1 title=$2 msg=$3 urgency=${4:-normal} timeout=${5:-6000} progress=${6:--1}
+    local state="$ULSET_RUN/notify-$tag" now sig id="" last_id="" last_ts=0 last_sig=""
+    printf -v now '%(%s)T' -1
+    sig="$title|${msg//$'\n'/ }"   # single line: the state file is read line by line
+    if [[ -r $state ]]; then IFS='|' read -r last_id last_ts last_sig < "$state"; fi
+    [[ $last_ts =~ ^[0-9]+$ ]] || last_ts=0
+    if [[ $sig == "$last_sig" ]] && (( now - last_ts < timeout / 1000 + 2 )); then return 0; fi
+    if ulset_have notify-send; then
+        local args=(-a "$ULSET_APP" -u "$urgency" -t "$timeout" -h "string:x-canonical-private-synchronous:ulset-$tag")
+        (( progress >= 0 )) && args+=(-h "int:value:$progress")
+        [[ $last_id =~ ^[0-9]+$ ]] && (( last_id > 0 )) && args+=(-r "$last_id")
+        id=$(notify-send -p "${args[@]}" "$title" "$msg" 2>/dev/null) || id=""
+        if [[ -z $id ]]; then
+            notify-send -a "$ULSET_APP" -u "$urgency" -t "$timeout" "$title" "$msg" >/dev/null 2>&1
+        fi
+    elif ulset_have kdialog; then
+        kdialog --title "$title" --passivepopup "$msg" "$(( timeout / 1000 ))" >/dev/null 2>&1 &
+    fi
+    [[ -d $ULSET_RUN ]] || mkdir -p "$ULSET_RUN" 2>/dev/null
+    printf '%s|%s|%s\n' "${id:-0}" "$now" "$sig" 2>/dev/null > "$state"
+    return 0
+}
+
+# --- terminal progress line ---------------------------------------------------
+ulset_bar() {   # ulset_bar <percent> <label>
+    [[ -t 1 ]] || return 0
+    local pct=$1 label=$2 w=30 f i bar=""
+    f=$(( pct * w / 100 ))
+    for (( i = 0; i < w; i++ )); do if (( i < f )); then bar+="#"; else bar+="-"; fi; done
+    printf '[%s] %3d%% %s\n' "$bar" "$pct" "$label"
+}
+
+# --- system detection ---------------------------------------------------------
+ulset_detect_env() {
+    local id="" like="" pretty=""
+    if [[ -r /etc/os-release ]]; then
+        id=$(. /etc/os-release; printf '%s' "${ID:-}")
+        like=$(. /etc/os-release; printf '%s' "${ID_LIKE:-}")
+        pretty=$(. /etc/os-release; printf '%s' "${PRETTY_NAME:-}")
+    fi
+    ULSET_OS_ID=${id,,}
+    ULSET_OS_PRETTY=${pretty:-unknown}
+    case " ${id,,} ${like,,} " in
+        *" arch "*|*" biglinux "*|*" manjaro "*|*" endeavouros "*|*" steamos "*) ULSET_OS_FAMILY=arch ;;
+        *" debian "*|*" ubuntu "*|*" deepin "*|*" zorin "*|*" linuxmint "*)      ULSET_OS_FAMILY=debian ;;
+        *" fedora "*|*" rhel "*|*" nobara "*)                                    ULSET_OS_FAMILY=fedora ;;
+        *suse*)                                                                   ULSET_OS_FAMILY=suse ;;
+        *)                                                                        ULSET_OS_FAMILY=unknown ;;
+    esac
+    ULSET_PKG_MGR=none
+    for _pm in pacman apt-get dnf zypper; do
+        if ulset_have "$_pm"; then ULSET_PKG_MGR=${_pm/apt-get/apt}; break; fi
+    done
+    ULSET_IMMUTABLE=0
+    if [[ -e /run/ostree-booted || $ULSET_OS_ID == steamos ]]; then ULSET_IMMUTABLE=1; fi
+    ULSET_SESSION=${XDG_SESSION_TYPE:-}
+    if [[ -z $ULSET_SESSION ]]; then
+        if [[ -n ${WAYLAND_DISPLAY:-} ]]; then ULSET_SESSION=wayland
+        elif [[ -n ${DISPLAY:-} ]]; then ULSET_SESSION=x11
+        else ULSET_SESSION=unknown; fi
+    fi
+    ULSET_DE=${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-unknown}}
+}
+
+ulset_env_snapshot() {
+    ulset_detect_env
+    ulset_log INFO "ENV: os=$ULSET_OS_PRETTY | kernel=$(uname -r) | de=$ULSET_DE | session=$ULSET_SESSION | user=$(id -un) | pkg=$ULSET_PKG_MGR | immutable=$ULSET_IMMUTABLE"
+    ulset_log INFO "ENV: wine=$(wine --version 2>/dev/null || echo 'not installed') | bash=${BASH_VERSION:-?}"
+    local gpu
+    gpu=$(lspci 2>/dev/null | grep -Ei 'vga|3d controller' | head -2 | sed 's/^[^ ]* //' | paste -sd';' -)
+    [[ -n $gpu ]] && ulset_log INFO "ENV: gpu=$gpu"
+    return 0
+}
+
+# --- KDE menu cache refresh (incremental = fast; full only when cleaning) ------
+ulset_refresh_menu() {   # ulset_refresh_menu [full]
+    local opt=""
+    [[ ${1:-} == full ]] && opt="--noincremental"
+    if ulset_have kbuildsycoca6; then kbuildsycoca6 $opt >/dev/null 2>&1
+    elif ulset_have kbuildsycoca5; then kbuildsycoca5 $opt >/dev/null 2>&1
+    fi
+    return 0
+}
+
+# --- background logger daemon helpers -----------------------------------------
+ulset_daemon_alive() {
+    local pid
+    pid=$(cat "$ULSET_RUN/daemon.pid" 2>/dev/null) || return 1
+    [[ $pid =~ ^[0-9]+$ && -r /proc/$pid/cmdline ]] || return 1
+    tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q 'ulset-daemon'
+}
+ulset_ensure_daemon() { [[ -x $ULSET_DAEMON ]] && "$ULSET_DAEMON" start >/dev/null 2>&1; return 0; }
+
+# --- Proton discovery ---------------------------------------------------------
+# Games run with Proton when one is installed, otherwise with Wine. Nothing here
+# installs, upgrades or removes anything: it only LOOKS for an existing Proton.
+ULSET_PROTON_CONF="$ULSET_CONFIG_HOME/ulset/proton.conf"   # optional: PROTON_DIR=... / USE_PROTON=auto|never
+
+ulset_proton_conf() { sed -n "s/^$1=//p" "$ULSET_PROTON_CONF" 2>/dev/null | head -n1; }
+
+# Prints "rank|name|dir", best first (GE-Proton > UMU > other custom > Valve numbered > Experimental).
+ulset_proton_candidates() {
+    local roots=() r d base rank steam vdf lib
+    for steam in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.steam/root" \
+                 "$HOME/.var/app/com.valvesoftware.Steam/data/Steam" \
+                 "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
+        [[ -d $steam ]] || continue
+        roots+=("$steam/compatibilitytools.d" "$steam/steamapps/common")
+        vdf="$steam/steamapps/libraryfolders.vdf"     # Steam libraries on other drives
+        if [[ -r $vdf ]]; then
+            while IFS= read -r lib; do [[ -n $lib ]] && roots+=("$lib/steamapps/common"); done \
+                < <(sed -n 's/.*"path"[[:space:]]*"\(.*\)".*/\1/p' "$vdf")
+        fi
+    done
+    roots+=(/usr/share/steam/compatibilitytools.d /usr/local/share/steam/compatibilitytools.d \
+            "$HOME/.local/share/umu/compatibilitytools" "$HOME/.local/share/Steam/compatibilitytools.d" \
+            "$HOME/.config/heroic/tools/proton" "$HOME/.local/share/lutris/runners/proton" /opt)
+    for r in "${roots[@]}"; do
+        [[ -d $r ]] || continue
+        for d in "$r"/*/; do
+            d=${d%/}; base=${d##*/}
+            [[ -x $d/proton ]] || continue
+            case ${base,,} in
+                ge-proton*|proton-ge*)                         rank=1 ;;
+                umu-proton*)                                   rank=2 ;;
+                proton-cachyos*|proton-tkg*|proton-em*|dwproton*) rank=3 ;;
+                "proton "[0-9]*|proton-[0-9]*)                 rank=4 ;;
+                *experimental*)                                rank=5 ;;
+                *)                                             rank=6 ;;
+            esac
+            printf '%s|%s|%s\n' "$rank" "$base" "$(readlink -f "$d")"
+        done
+    done | sort -t'|' -k1,1n -k2,2Vr | awk -F'|' '!seen[$3]++'
+}
+
+# Prints the Proton directory to use; returns 1 if none (or disabled).
+ulset_find_proton() {
+    local use dir
+    use=$(ulset_proton_conf USE_PROTON)
+    [[ ${ULSET_USE_PROTON:-} == never ]] && use=never
+    [[ $use == never ]] && return 1
+    dir=${ULSET_PROTON_DIR:-$(ulset_proton_conf PROTON_DIR)}
+    if [[ -n $dir ]]; then
+        if [[ -x $dir/proton ]]; then printf '%s' "$dir"; return 0; fi
+        ulset_log WARN "PROTON: configured directory is invalid ($dir); auto-detecting instead"
+    fi
+    dir=$(ulset_proton_candidates | head -n1 | cut -d'|' -f3)
+    [[ -n $dir ]] || return 1
+    printf '%s' "$dir"
+}
+
+ulset_steam_root() {   # Proton wants a Steam root path; use the real one if Steam exists
+    local s
+    for s in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.steam/root" \
+             "$HOME/.var/app/com.valvesoftware.Steam/data/Steam"; do
+        [[ -d $s ]] && { printf '%s' "$s"; return 0; }
+    done
+    mkdir -p "$ULSET_HOME_DIR/steamroot" 2>/dev/null
+    printf '%s' "$ULSET_HOME_DIR/steamroot"
+}
+
+ulset_prefix_for() {   # one Proton prefix per game (like Steam); your Wine prefix is never touched
+    local exe=$1 name slug h
+    name=${exe##*/}; name=${name%.*}
+    slug=$(printf '%s' "${name,,}" | tr -c 'a-z0-9\n' '-' | sed 's/--*/-/g; s/^-//; s/-$//')
+    [[ -n $slug ]] || slug=game
+    h=$(printf '%s' "$exe" | md5sum | cut -c1-8)
+    printf '%s/prefixes/%s-%s' "$ULSET_HOME_DIR" "$slug" "$h"
+}
+
+# Quote a path for an Exec= line (Desktop Entry spec: escape \ " ` $ and %).
+ulset_exec_quote() {
+    local s=$1
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//\`/\\\`}
+    s=${s//\$/\\\$}
+    s=${s//\\/\\\\}
+    s=${s//%/%%}
+    printf '"%s"' "$s"
+}
+# --- per-game rules -----------------------------------------------------------
+# ~/.config/ulset/games.conf  (optional; one rule per line, first match wins)
+#   <glob matching the .exe path>   engine=wine|proton   renderer=dxvk|wined3d   env=NAME=VALUE
+#   The glob ends at the first space: write ? instead of a space in folder names.
+#   Examples:   */Sky?Fighter/*  engine=wine      (force one game back to Wine)
+#               */MyGame/*       renderer=wined3d   env=DXVK_HUD=fps
+ULSET_GAMES_CONF="$ULSET_CONFIG_HOME/ulset/games.conf"
+
+ulset_game_opt() {   # ulset_game_opt <exe-path> <key>  -> every value of that key, one per line
+    local exe=$1 key=$2 line pat rest tok
+    local -a toks
+    [[ -r $ULSET_GAMES_CONF ]] || return 0
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ -z $line || $line == \#* ]] && continue
+        pat=${line%%[[:space:]]*}
+        rest=${line#"$pat"}
+        # shellcheck disable=SC2254
+        case $exe in $pat) ;; *) continue ;; esac
+        read -ra toks <<<"$rest"
+        for tok in "${toks[@]}"; do
+            [[ $tok == "$key="* ]] && printf '%s\n' "${tok#*=}"
+        done
+        return 0
+    done < "$ULSET_GAMES_CONF"
+    return 0
+}
+
+# --- Proton engine selection --------------------------------------------------
+# umu-launcher is preferred: it runs Proton inside the Steam Linux Runtime container
+# (correct Vulkan/32-bit libraries) and downloads GE-Proton by itself when none exists.
+# Without umu, an installed Proton build is started directly.
+# BigLinux Gaming Optimizer comes in two editions: Wine only, or Wine + Proton. The Proton edition installs
+# bgo-proton-launcher. A machine with BGO but WITHOUT that launcher chose "Wine only", so shortcuts use Wine
+# even if Proton packages from an earlier install are still lying around.
+# Override: USE_PROTON=always in the config file (or ULSET_USE_PROTON=always).
+ulset_bgo_wine_only() {
+    [[ -x /usr/local/bin/bgo-wine-launcher && ! -x /usr/local/bin/bgo-proton-launcher ]]
+}
+ulset_proton_disabled() {
+    local use
+    use=$(ulset_proton_conf USE_PROTON)
+    [[ ${ULSET_USE_PROTON:-} == never || $use == never ]] && return 0
+    [[ ${ULSET_USE_PROTON:-} == always || $use == always ]] && return 1
+    ulset_bgo_wine_only
+}
+
+# Sets ULSET_ENGINE=umu|direct and ULSET_PROTON_DIR (a directory, or the name GE-Proton for umu).
+# Returns 1 when Proton cannot be used (then games run with Wine).
+ulset_proton_engine() {
+    ULSET_ENGINE=""; ULSET_PROTON_DIR=""
+    ulset_proton_disabled && return 1
+    local dir pref
+    dir=$(ulset_find_proton) || dir=""
+    pref=$(ulset_proton_conf ENGINE)   # optional: ENGINE=direct forces "run the Proton build directly"
+    if [[ $pref != direct ]] && ulset_have umu-run; then
+        ULSET_ENGINE=umu; ULSET_PROTON_DIR=${dir:-GE-Proton}; return 0
+    fi
+    if [[ -n $dir ]]; then ULSET_ENGINE=direct; ULSET_PROTON_DIR=$dir; return 0; fi
+    return 1
+}
+
+# Steam-library games get their real AppID so umu applies the per-game fixes (protonfixes).
+ulset_gameid_for() {   # ulset_gameid_for <exe>
+    local exe=$1 lib rest inst acf id
+    if [[ $exe == */steamapps/common/* ]]; then
+        lib="${exe%%/steamapps/common/*}/steamapps"
+        rest="${exe#*/steamapps/common/}"; inst="${rest%%/*}"
+        for acf in "$lib"/appmanifest_*.acf; do
+            [[ -f $acf ]] || continue
+            if grep -F '"installdir"' "$acf" 2>/dev/null | grep -qF "\"$inst\""; then
+                id=${acf##*appmanifest_}; printf 'umu-%s' "${id%.acf}"; return 0
+            fi
+        done
+    fi
+    printf 'umu-default'
+}
+
+# Proton runs most games as 32-bit processes: no 32-bit Vulkan loader = black window.
+ulset_vulkan32_ok() {
+    ulset_detect_env
+    case $ULSET_OS_FAMILY in
+        arch)        [[ -e /usr/lib32/libvulkan.so.1 ]] ;;
+        debian)      [[ -e /usr/lib/i386-linux-gnu/libvulkan.so.1 ]] ;;
+        fedora|suse) [[ -e /usr/lib/libvulkan.so.1 ]] ;;
+        *)           return 0 ;;
+    esac
+}
+
+ulset_install_hint() {   # ulset_install_hint <package...>
+    ulset_detect_env
+    case $ULSET_PKG_MGR in
+        pacman) echo "sudo pacman -S --needed $*" ;;
+        apt)    echo "sudo apt install $*" ;;
+        dnf)    echo "sudo dnf install $*" ;;
+        zypper) echo "sudo zypper install $*" ;;
+        *)      echo "install: $*" ;;
+    esac
+}
+
+LIB_EOF
+    chmod 644 "$tmp" && mv -f "$tmp" "$LIB_FILE"
+}
+
+if ! write_lib; then echo "Cannot write $LIB_FILE / Không ghi được thư viện." >&2; exit 1; fi
+# shellcheck source=/dev/null
+. "$LIB_FILE"
+ulset_rotate_log
+
+# Uninstall deletes the library, runtime and (optionally) log folders. If the menu is
+# still open, the NEXT action (Install...) must recreate them first - otherwise the
+# helpers find no library and silently do nothing.
+prepare_env() {
+    mkdir -p "$ULSET_LOG_DIR" "$ULSET_RUN" "$ULSET_HOME_DIR" 2>/dev/null
+    chmod 700 "$ULSET_RUN" 2>/dev/null
+    [[ -r $LIB_FILE ]] || write_lib
+}
+
+# ==============================================================================
+# [ 3. SMALL UI HELPERS ]
+# ==============================================================================
+ERR_LIST=()
+STEP=0
+STEP_TOTAL=1
+
+say()  { printf '%s\n   %s\n' "$1" "$2"; }               # English line + Vietnamese line
+fail() { ulset_log ERROR "$1"; ERR_LIST+=("$1"); echo "  [ERROR] $1" >&2; }
+warn() { ulset_log WARN "$1"; echo "  [WARN]  $1"; }
+
+step() {   # step "English" "Tiếng Việt"
+    STEP=$((STEP + 1))
+    local pct=$(( (STEP - 1) * 100 / STEP_TOTAL ))
+    ulset_bar "$pct" "$1 | $2"
+    ulset_log INFO "STEP $STEP/$STEP_TOTAL: $1"
+    ulset_notify "run" "ULSET - ($STEP/$STEP_TOTAL)" "$1"$'\n'"$2" normal 4000 "$pct"
+}
+
+ask() {   # ask "English question" "Vietnamese" default(y|n)  -> 0 = yes
+    local def=${3:-n} a="" hint="[y/N]"
+    [[ $def == y ]] && hint="[Y/n]"
+    if (( ASSUME_YES )) || [[ ! -t 0 ]]; then [[ $def == y ]]; return; fi
+    read -rp "$1 / $2 $hint " a || a=""
+    [[ -z $a ]] && a=$def
+    [[ $a =~ ^[Yy]$ ]]
+}
+
+finish_report() {   # finish_report "What"  -> prints + notifies, returns 0/1
+    local what=$1 n=${#ERR_LIST[@]}
+    ulset_bar 100 "$what finished | Hoàn tất"
+    if (( n == 0 )); then
+        ulset_log INFO "$what: SUCCESS, 0 errors"
+        ulset_notify "run" "ULSET - $what OK" "Completed successfully, 0 errors."$'\n'"Hoàn tất thành công, 0 lỗi." normal 8000 100
+        say "SUCCESS: $what completed with 0 errors." "THÀNH CÔNG: $what hoàn tất, 0 lỗi."
+        return 0
+    fi
+    ulset_log ERROR "$what: finished with $n error(s)"
+    ulset_notify "run" "ULSET - $what: $n error(s)" "Finished with $n error(s). See log:"$'\n'"Có $n lỗi. Xem log: $ULSET_LOG" critical 15000 100
+    say "FINISHED WITH $n ERROR(S):" "HOÀN TẤT NHƯNG CÓ $n LỖI:"
+    local e; for e in "${ERR_LIST[@]}"; do echo "   - $e"; done
+    echo "   Log: $ULSET_LOG"
+    return 1
+}
+
+# ==============================================================================
+# [ 4. DEPENDENCIES ]  Add what is MISSING only. Never remove, never upgrade.
+# ==============================================================================
+pkg_installed() {
+    case $ULSET_PKG_MGR in
+        pacman) pacman -Qq "$1" >/dev/null 2>&1 ;;
+        apt)    dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed' ;;
+        dnf|zypper) rpm -q "$1" >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+
+run_priv() {
+    if ulset_have sudo && [[ -t 0 ]]; then sudo "$@"
+    elif ulset_have pkexec; then pkexec "$@"
+    elif ulset_have sudo; then sudo "$@"
+    else echo "No sudo/pkexec available" >&2; return 1; fi
+}
+
+MISSING=()
+collect_missing() {
+    MISSING=()
+    { ulset_have wine || ulset_have wine64; } || MISSING+=(wine)
+    ulset_have winetricks || MISSING+=(winetricks)
+    ulset_have cabextract || MISSING+=(cabextract)
+    { ulset_have wrestool && ulset_have icotool; } || MISSING+=(icoutils)
+    if [[ $ULSET_PKG_MGR == pacman ]]; then
+        [[ -d /usr/share/wine/mono  ]] || pkg_installed wine-mono  || MISSING+=(wine-mono)
+        [[ -d /usr/share/wine/gecko ]] || pkg_installed wine-gecko || MISSING+=(wine-gecko)
     fi
 }
 
-# --- [ 6. AI METADATA DATABASE & PATCH HISTORY / NHẬT KÝ BẢN VÁ AI ] ---
-write_ai_metadata() {
-    cat << 'EOF' > "$AI_HISTORY_FILE"
+install_packages() {   # install_packages pkg...  (add-only)
+    case $ULSET_PKG_MGR in
+        pacman) run_priv pacman -S --needed --noconfirm "$@" ;;
+        apt)    run_priv apt-get install -y --no-upgrade "$@" ;;
+        dnf)    run_priv dnf install -y --setopt=install_weak_deps=False "$@" ;;
+        zypper) run_priv zypper --non-interactive install --no-recommends "$@" ;;
+        *)      return 1 ;;
+    esac
+}
+
+ensure_wine_stack() {
+    ulset_detect_env
+    collect_missing
+    if (( ${#MISSING[@]} == 0 )); then
+        say "Wine and required tools already present - nothing installed, nothing upgraded." \
+            "Wine và công cụ cần thiết đã có - không cài thêm, không nâng cấp."
+        ulset_log INFO "DEPS: nothing missing"
+        return 0
+    fi
+    say "Missing components (will be ADDED only): ${MISSING[*]}" "Thành phần còn thiếu (chỉ BỔ SUNG): ${MISSING[*]}"
+    ulset_log INFO "DEPS: missing = ${MISSING[*]}"
+    if (( ULSET_IMMUTABLE )); then
+        warn "Immutable system (SteamOS/ostree): not touching system packages. Add them via Flatpak/your distro tools. / Hệ thống chỉ-đọc: không cài gói hệ thống."
+        return 0
+    fi
+    if [[ $ULSET_PKG_MGR == none ]]; then
+        fail "No supported package manager found; please install manually: ${MISSING[*]}"
+        return 1
+    fi
+    ulset_notify "deps" "ULSET - Installing missing packages" "This may take a few minutes - the script is NOT frozen."$'\n'"Có thể mất vài phút - script không bị treo." normal 8000
+    [[ $ULSET_PKG_MGR == apt ]] && run_priv apt-get update -qq
+    if ! install_packages "${MISSING[@]}"; then
+        warn "Batch install failed; retrying one by one / Cài hàng loạt lỗi, thử từng gói."
+        local p
+        for p in "${MISSING[@]}"; do
+            install_packages "$p" || fail "Could not install package: $p"
+        done
+    fi
+    collect_missing
+    (( ${#MISSING[@]} == 0 )) && ulset_log INFO "DEPS: all components now present"
+    return 0
+}
+
+# Proton needs no Steam: umu-launcher downloads GE-Proton by itself. Add-only, never upgrades.
+ensure_proton_stack() {
+    ulset_detect_env
+    if ulset_proton_disabled; then
+        say "Proton is not used (switched off, or BGO Wine-only edition): games will run with Wine." "Không dùng Proton (đã tắt, hoặc BGO bản chỉ Wine): game sẽ chạy bằng Wine."
+        return 0
+    fi
+    if ulset_have umu-run; then
+        say "umu-launcher found: games run with Proton (GE-Proton is downloaded on first use if none is installed)." \
+            "Đã có umu-launcher: game chạy bằng Proton (tự tải GE-Proton lần đầu nếu chưa có)."
+        ulset_log INFO "DEPS: umu-run present"
+        return 0
+    fi
+    if ulset_find_proton >/dev/null; then
+        say "An installed Proton build was found: games run with it directly." "Đã có Proton cài sẵn: game chạy trực tiếp bằng nó."
+        return 0
+    fi
+    say "No Proton and no umu-launcher found." "Chưa có Proton và chưa có umu-launcher."
+    if (( ULSET_IMMUTABLE )); then
+        warn "Immutable system: not touching system packages. Games will run with Wine. / Hệ thống chỉ-đọc: game sẽ chạy bằng Wine."
+        return 0
+    fi
+    [[ $ULSET_PKG_MGR == none ]] && { warn "No package manager: games will run with Wine. / Game sẽ chạy bằng Wine."; return 0; }
+    if ask "Install umu-launcher so games run with Proton (no Steam needed)? If not, games run with Wine." \
+           "Cài umu-launcher để game chạy bằng Proton (không cần Steam)? Nếu không, game chạy bằng Wine." y; then
+        if install_packages umu-launcher; then
+            ulset_log INFO "DEPS: umu-launcher installed"
+        else
+            warn "umu-launcher is not in your repositories: games will run with Wine. Install GE-Proton with ProtonUp-Qt to use Proton. / Kho không có umu-launcher: game chạy bằng Wine."
+        fi
+    fi
+}
+
+# ULSET_HELPER / launcher / library are shared by "Send to Desktop" and "Send to Start Menu":
+# an uninstall of one must not break the other.
+desktop_shortcuts_in_use() {
+    local d f
+    [[ -e ${ULSET_DATA_HOME}/kio/servicemenus/send_to_desktop.desktop ]] && return 0
+    d=$(xdg-user-dir DESKTOP 2>/dev/null)
+    [[ -n $d && $d != "$HOME" && -d $d ]] || d="$HOME/Desktop"
+    for f in "$d"/*.desktop; do
+        [[ -e $f ]] && grep -qs '^X-ULSET-Source=' "$f" && return 0
+    done
+    return 1
+}
+startmenu_in_use() {
+    local f
+    for f in "$ULSET_APPS_DIR"/ulset-*.desktop "${ULSET_DATA_HOME}/kio/servicemenus/send_to_startmenu.desktop" \
+             "${ULSET_DATA_HOME}/nautilus/scripts/Send to Start Menu" "${ULSET_CONFIG_HOME}/caja/scripts/Send to Start Menu" \
+             "${ULSET_DATA_HOME}/nemo/actions/ulset-send-to-startmenu.nemo_action" \
+             "${ULSET_DATA_HOME}/file-manager/actions/ulset-send-to-startmenu.desktop"; do
+        [[ -e $f ]] && return 0
+    done
+    return 1
+}
+
+# ==============================================================================
+# [ 5. GENERATED PROGRAMS ]  (atomic write: a running copy is never corrupted)
+# ==============================================================================
+write_exec() {   # write_exec <file>   (content on stdin)
+    local f=$1 t
+    mkdir -p "${f%/*}" || return 1
+    t=$(mktemp "$f.XXXXXX") || return 1
+    cat > "$t" && chmod 755 "$t" && mv -f "$t" "$f"
+}
+
+# ---- 5a. ulset-create-shortcut : called by the right-click action ------------
+write_helper() { write_exec "$ULSET_HELPER" <<'HELPER_EOF'
+#!/usr/bin/env bash
+# ulset-create-shortcut - generated by ULSET. Creates Start Menu entries.
+set -u
+ULSET_LIB="${XDG_DATA_HOME:-$HOME/.local/share}/ulset/lib/ulset-common.sh"
+if [[ ! -r $ULSET_LIB ]]; then
+    echo "ULSET library missing ($ULSET_LIB). Re-run send_to_startmenu.sh -> Install." >&2
+    command -v notify-send >/dev/null 2>&1 && notify-send -a ULSET -u critical "ULSET - not installed correctly" "Library missing. Run send_to_startmenu.sh and choose Install."$'\n'"Thiếu thư viện. Hãy chạy lại script và chọn Cài đặt."
+    exit 1
+fi
+. "$ULSET_LIB"
+mkdir -p "$ULSET_APPS_DIR" "$ULSET_ICON_DIR"
+SELF=$(readlink -f "$0")
+
+# Extract the largest icon of a .exe to PNG. 0 = success.
+extract_icon() {   # extract_icon <exe> <out.png>
+    { ulset_have wrestool && ulset_have icotool; } || return 1
+    local tmp ico png
+    tmp=$(mktemp -d) || return 1
+    wrestool -x -t 14 -o "$tmp" "$1" >/dev/null 2>&1
+    ico=$(ls -S "$tmp"/*.ico 2>/dev/null | head -n1)
+    if [[ -n $ico ]]; then
+        icotool -x -o "$tmp" "$ico" >/dev/null 2>&1
+        png=$(ls -S "$tmp"/*.png 2>/dev/null | head -n1)
+        [[ -n $png ]] && cp -f "$png" "$2"
+    fi
+    rm -rf "$tmp"
+    [[ -s $2 ]]
+}
+
+# KDE Menu Editor "Delete" writes <Exclude><Filename>id</Filename></Exclude> into
+# ~/.config/menus/*kmenuedit*.menu: that file name never shows again. Detect it.
+is_excluded() {   # is_excluded <desktop-file-id>
+    local m
+    for m in "$ULSET_CONFIG_HOME"/menus/*kmenuedit*.menu; do
+        [[ -f $m ]] || continue
+        awk -v id="$1" '
+            /<Exclude>/ {ex=1}
+            ex && index($0, "<Filename>" id "</Filename>") {found=1}
+            /<\/Exclude>/ {ex=0}
+            END {exit !found}' "$m" && return 0
+    done
+    return 1
+}
+
+find_existing() {   # still-valid shortcut for this source? (hidden/excluded ones are cleaned)
+    local f glob="ulset-*.desktop"
+    [[ $TARGET_KIND == desktop ]] && glob="*.desktop"
+    for f in "$DEST_DIR"/$glob; do
+        [[ -e $f ]] || continue
+        grep -qxF "X-ULSET-Source=$1" "$f" || continue
+        if grep -qiE '^(Hidden|NoDisplay)=true' "$f" || { [[ $TARGET_KIND == menu ]] && is_excluded "${f##*/}"; }; then
+            rm -f "$f" "$ULSET_ICON_DIR/$(basename "$f" .desktop).png"
+            ulset_log INFO "CLEAN: removed hidden/excluded shortcut: $f"
+            continue
+        fi
+        printf '%s' "$f"
+        return 0
+    done
+    return 1
+}
+
+# Windows .exe -> score. >= 3 means "game" (Proton), otherwise "app" (Wine).
+# Signals: folder name, files next to the exe, anti-cheat, imports of the exe. Offline, no downloads.
+score_game() {   # score_game <exe>
+    local exe=$1 dir base lower lp listing score=0 size
+    dir=${exe%/*}; base=${exe##*/}; lower=${base,,}
+    case $lower in   # installers / updaters are never games
+        setup*|install*|unins*|uninstall*|update*|patch*|redist*|vcredist*|vc_redist*|dxsetup*|dotnet*|ndp*|crashhandler*|crashreport*)
+            echo -100; return ;;
+    esac
+    lp=${exe,,}
+    case $lp in
+        */steamapps/common/*|*/epic\ games/*|*/gog\ games/*|*/gog\ galaxy/games/*|*/games/*|*/game/*|*/juegos/*|*/heroic/*|*/lutris/*|*/my\ games/*|*/riot\ games/*|*/battle.net/*|*/ea\ games/*|*/origin\ games/*)
+            score=$((score + 3)) ;;
+    esac
+    listing=$(timeout 2 find "$dir" -maxdepth 2 -printf '%P\n' 2>/dev/null | head -n 4000 | tr '[:upper:]' '[:lower:]')
+    has() { grep -qE "$1" <<<"$listing"; }
+    has '(^|/)(steam_api(64)?|steamclient(64)?|galaxy(64)?|eossdk[^/]*|discord_game_sdk)\.dll$' && score=$((score + 2))
+    has '(^|/)unityplayer\.dll$|(^|/)[^/]*_data/(managed|mono|globalgamemanagers|data\.unity3d)' && score=$((score + 3))
+    has '(^|/)engine/binaries|/binaries/win(64|32)(/|$)' && score=$((score + 3))
+    has '\.(pak|pck|vpk|bsa|ba2|wad|mpq|mix|big|grp|forge|rpf|arc|bik|smk|xwb|fsb|bank|pk3|gcf|rgss3a)$' && score=$((score + 2))
+    has '(^|/)(d3d(8|9|10|11|12)|dxgi|ddraw|dinput8?|xinput[0-9_]*|binkw32|bink2w64|fmod[^/]*|openal32|physx[^/]*|dsound)\.dll$' && score=$((score + 2))
+    has '(easyanticheat|beservice|battleye|(^|/)vgc\.exe|faceit|xigncode|gameguard|npgg|pnkbstr|mhyprot)' && score=$((score + 3))
+    case $lower in
+        *-shipping.exe|*sky-fighter*|*skyclient*|*aceonline*|*phidoi*|*airrivals*|*spacecowboy*) score=$((score + 3)) ;;
+        *game*|*client*|*launcher*) score=$((score + 1)) ;;
+    esac
+    has '(^|/)res-(tex|map|obj)(/|$)' && score=$((score + 3))
+    size=$(stat -c %s -- "$exe" 2>/dev/null || echo 0)
+    (( size > 20971520 )) && score=$((score + 1))
+    if head -c 33554432 -- "$exe" 2>/dev/null | timeout 3 grep -aiqE 'd3d(9|10|11|12)\.dll|dxgi\.dll|ddraw\.dll|xinput[0-9_]*\.dll|dinput8?\.dll|vulkan-1\.dll|steam_api(64)?\.dll|unityplayer'; then
+        score=$((score + 2))
+    fi
+    echo "$score"
+}
+
+# Menu category (freedesktop "Categories") so the entry lands in the right Start Menu group.
+category_for() {   # category_for <kind> <ext> <mime> <name-lowercase> <path>
+    local kind=$1 ext=$2 mime=$3 n=$4 src=$5
+    if [[ $kind == game ]]; then echo "Game;"; return; fi
+    if [[ $kind == app ]]; then
+        if   [[ $n =~ (^|[^a-z])(winword|word|excel|powerpnt|powerpoint|office|onenote|outlook|acrobat|foxit|wps)([^a-z]|$) ]]; then echo "Office;"
+        elif [[ $n =~ (^|[^a-z])(chrome|firefox|brave|msedge|opera|zalo|telegram|discord|skype|teams|zoom|filezilla|qbittorrent|utorrent|idm|torrent)([^a-z]|$) ]]; then echo "Network;"
+        elif [[ $n =~ (^|[^a-z])(vlc|potplayer|foobar2000|winamp|audacity|obs|obs64|kmplayer|spotify)([^a-z]|$) ]]; then echo "AudioVideo;"
+        elif [[ $n =~ (^|[^a-z])(photoshop|gimp|paint|mspaint|illustrator|inkscape|blender|krita|corel|autocad|sketchup)([^a-z]|$) ]]; then echo "Graphics;"
+        elif [[ $n =~ (^|[^a-z])(code|devenv|python|putty|winscp|notepad\+\+|sublime|idea|pycharm|git)([^a-z]|$) ]]; then echo "Development;"
+        else echo "Utility;"; fi
+        return
+    fi
+    if [[ -d $src ]]; then echo "Utility;"; return; fi
+    case $ext in
+        doc|docx|docm|dot|dotx|odt|rtf|xls|xlsx|xlsm|xlt|xltx|xltm|ods|ppt|pptx|pptm|odp|pdf|epub|csv) echo "Office;"; return ;;
+        png|jpg|jpeg|gif|bmp|svg|webp|psd|xcf|tif|tiff|ico)                                          echo "Graphics;"; return ;;
+        mp3|flac|wav|ogg|m4a|aac|wma|mp4|mkv|avi|webm|mov|wmv|flv|m4v)                               echo "AudioVideo;"; return ;;
+    esac
+    case $mime in
+        image/*)       echo "Graphics;" ;;
+        audio/*|video/*) echo "AudioVideo;" ;;
+        application/pdf|application/msword|application/rtf|application/epub*|application/vnd.*word*|application/vnd.*excel*|application/vnd.*spreadsheet*|application/vnd.*powerpoint*|application/vnd.*presentation*|application/vnd.*opendocument*|application/vnd.openxmlformats*)
+                       echo "Office;" ;;
+        *)             echo "Utility;" ;;
+    esac
+}
+
+create_one() {
+    local src base name ext_lc slug mime icon exec_line path_dir desktop q want_icon=0 is_win=0 n
+    local kind=file kind_force=${KIND_FORCE:-} score="" cat forced=0 renderer=""
+
+    src=$(readlink -f -- "$1") || { ulset_log ERROR "readlink failed: $1"; return 1; }
+    [[ -e $src ]] || { ulset_log ERROR "Not found: $1"; return 1; }
+
+    base=${src##*/}
+    ext_lc=""
+    [[ $base == *.* ]] && ext_lc=${base##*.} && ext_lc=${ext_lc,,}
+    if [[ -f $src && $base == *.* ]]; then name=${base%.*}; else name=$base; fi
+    [[ -n $name ]] || name=$base
+
+    if [[ -d $src ]]; then path_dir=$src; else path_dir=${src%/*}; fi
+    [[ -n $path_dir ]] || path_dir=/
+
+    if ! desktop=$(find_existing "$src"); then
+        if [[ $TARGET_KIND == desktop ]]; then
+            desktop="$DEST_DIR/$name.desktop"; n=2
+            while [[ -e $desktop ]]; do desktop="$DEST_DIR/$name ($n).desktop"; n=$((n + 1)); done
+        else
+            slug=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n' '-' | sed 's/--*/-/g; s/^-//; s/-$//')
+            [[ -n $slug ]] || slug=app
+            desktop="$DEST_DIR/ulset-$slug-$(date +%s)$RANDOM.desktop"   # unique name every time
+        fi
+    fi
+
+    # A choice made with "as GAME / as APP / as GAME (safe graphics)" is remembered for this shortcut.
+    if [[ -z $kind_force && -f $desktop ]] && grep -qx 'X-ULSET-Forced=true' "$desktop"; then
+        kind_force=$(sed -n 's/^X-ULSET-Kind=//p' "$desktop" | head -n1)
+        renderer=$(sed -n 's/^X-ULSET-Renderer=//p' "$desktop" | head -n1)
+    fi
+    if [[ $kind_force == game-gl ]]; then kind_force=game; renderer=wined3d; fi
+
+    q=$(ulset_exec_quote "$src")
+    mime=$(xdg-mime query filetype "$src" 2>/dev/null)
+    [[ -n $mime ]] || mime=$(file -b --mime-type "$src" 2>/dev/null)
+    icon=${mime//\//-}
+    [[ -n $icon ]] || icon=text-x-generic
+    [[ -d $src ]] && icon=folder
+
+    if [[ -f $src ]]; then case $ext_lc in exe|msi|bat|lnk) is_win=1 ;; esac; fi
+
+    # Classify: game (Proton) / app (Wine) / file (default application)
+    if (( is_win )); then
+        kind=app
+        if [[ $ext_lc == exe ]]; then
+            if [[ $kind_force == game || $kind_force == app ]]; then
+                kind=$kind_force; forced=1; score="forced"
+            else
+                score=$(score_game "$src")
+                (( score >= 3 )) && kind=game
+            fi
+        fi
+        [[ $kind == game ]] || renderer=""
+        ulset_log INFO "CLASSIFY: $name -> $kind (score=$score${renderer:+, renderer=$renderer})"
+    fi
+    cat=$(category_for "$kind" "$ext_lc" "$mime" "${name,,}" "$src")
+
+    # Every shortcut (exe, txt, doc, xls, pdf, folder, script...) goes through
+    # ulset-launch: it picks Proton / Wine / direct run / default app and LOGS any failure.
+    if [[ ! -x $ULSET_LAUNCHER ]]; then ulset_log ERROR "Launcher missing: $ULSET_LAUNCHER"; return 1; fi
+    if (( is_win )); then
+        exec_line="$(ulset_exec_quote "$ULSET_LAUNCHER") --kind $kind"
+        [[ -n $renderer ]] && exec_line+=" --renderer $renderer"
+        exec_line+=" $q"
+        icon=wine
+        [[ $kind == game ]] && icon=applications-games
+        [[ $ext_lc == exe ]] && want_icon=1
+    else
+        exec_line="$(ulset_exec_quote "$ULSET_LAUNCHER") $q"
+    fi
+
+    {
+        printf '[Desktop Entry]\n'
+        printf 'Version=1.0\n'
+        printf 'Type=Application\n'
+        printf 'Name=%s\n' "$name"
+        printf 'Exec=%s\n' "$exec_line"
+        printf 'Path=%s\n' "$path_dir"
+        printf 'Icon=%s\n' "$icon"
+        printf 'Terminal=false\n'
+        printf 'StartupNotify=false\n'
+        printf 'Categories=%s\n' "$cat"
+        printf 'X-ULSET-Source=%s\n' "$src"
+        printf 'X-ULSET-Kind=%s\n' "$kind"
+        [[ -n $renderer ]] && printf 'X-ULSET-Renderer=%s\n' "$renderer"
+        if (( forced )); then printf 'X-ULSET-Forced=true\n'; fi
+    } > "$desktop.tmp" && mv -f "$desktop.tmp" "$desktop" || { ulset_log ERROR "Cannot write $desktop"; return 1; }
+
+    chmod +x "$desktop"
+    if [[ $TARGET_KIND == desktop ]] && ulset_have gio; then
+        gio set "$desktop" metadata::trusted true >/dev/null 2>&1   # GNOME-style "trusted launcher"
+    fi
+    ulset_log INFO "SHORTCUT[$TARGET_KIND]: $src -> $desktop [kind=$kind, category=$cat]"
+    (( want_icon )) && ulset_detach "$SELF" --finish-icon "$src" "$desktop"
+    return 0
+}
+
+# Background mode: extract the .exe icon after the shortcut is already visible.
+if [[ ${1:-} == --finish-icon ]]; then
+    iconfile="$ULSET_ICON_DIR/$(basename "$3" .desktop).png"
+    if [[ -f $3 ]] && extract_icon "$2" "$iconfile"; then
+        ICON="$iconfile" awk '/^Icon=/{print "Icon=" ENVIRON["ICON"]; next} {print}' "$3" > "$3.tmp" \
+            && mv -f "$3.tmp" "$3" && chmod +x "$3" || rm -f "$3.tmp"
+        ulset_log INFO "ICON: $iconfile"
+        ulset_refresh_menu
+    else
+        ulset_log INFO "ICON: could not extract icon from $2 (keeping generic Wine icon)"
+    fi
+    exit 0
+fi
+
+# Options: --target menu|desktop   --as game|app|game-gl   --regenerate
+KIND_FORCE=""; TARGET_KIND=menu; REGEN=0
+while [[ ${1:-} == --* ]]; do
+    case $1 in
+        --as)         [[ $# -ge 2 ]] || { echo "--as needs game|app|game-gl" >&2; exit 2; }; KIND_FORCE=$2; shift 2 ;;
+        --target)     [[ $# -ge 2 ]] || { echo "--target needs menu|desktop" >&2; exit 2; }; TARGET_KIND=$2; shift 2 ;;
+        --regenerate) REGEN=1; shift ;;
+        *)            echo "Unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+case $KIND_FORCE in ""|game|app|game-gl) ;; *) echo "Usage: ulset-create-shortcut [--as game|app|game-gl] <file>..." >&2; exit 2 ;; esac
+case $TARGET_KIND in menu|desktop) ;; *) echo "Usage: ulset-create-shortcut --target menu|desktop <file>..." >&2; exit 2 ;; esac
+
+if [[ $TARGET_KIND == desktop ]]; then
+    DEST_DIR=$(xdg-user-dir DESKTOP 2>/dev/null)
+    [[ -n $DEST_DIR && $DEST_DIR != "$HOME" && -d $DEST_DIR ]] || DEST_DIR="$HOME/Desktop"
+    TARGET_LABEL="Desktop"
+else
+    DEST_DIR=$ULSET_APPS_DIR
+    TARGET_LABEL="Start Menu"
+fi
+mkdir -p "$DEST_DIR"
+
+# Rewrite every existing ULSET shortcut of this target with the current format (migration).
+if (( REGEN )); then
+    n=0; glob="ulset-*.desktop"; [[ $TARGET_KIND == desktop ]] && glob="*.desktop"
+    for f in "$DEST_DIR"/$glob; do
+        [[ -e $f ]] || continue
+        src=$(sed -n 's/^X-ULSET-Source=//p' "$f" | head -n1)
+        [[ -n $src && -e $src ]] || continue
+        create_one "$src" && n=$((n + 1))
+    done
+    [[ $TARGET_KIND == menu ]] && ulset_refresh_menu
+    ulset_log INFO "REGENERATE[$TARGET_KIND]: updated $n existing shortcut(s)"
+    exit 0
+fi
+
+[[ $# -gt 0 ]] || { echo "Usage: ulset-create-shortcut [--target menu|desktop] [--as game|app|game-gl] <file-or-folder>..." >&2; exit 2; }
+
+t0=$(date +%s%N)
+ulset_log INFO "CALL[$TARGET_KIND]: $# item(s): $*"
+ok=0; fail=0
+for f in "$@"; do
+    if create_one "$f"; then ok=$((ok + 1)); else fail=$((fail + 1)); fi
+done
+[[ $TARGET_KIND == menu ]] && ulset_refresh_menu
+ulset_log INFO "DONE: ok=$ok fail=$fail in $(( ($(date +%s%N) - t0) / 1000000 )) ms"
+
+if (( fail == 0 )); then
+    ulset_notify "shortcut" "ULSET - $TARGET_LABEL" "Created $ok shortcut(s)."$'\n'"Đã tạo $ok shortcut." normal 4000
+else
+    ulset_notify "shortcut" "ULSET - $TARGET_LABEL: $fail error(s)" "Created $ok, failed $fail. Log: $ULSET_LOG"$'\n'"Tạo $ok, lỗi $fail." critical 10000
+fi
+( ulset_ensure_daemon >/dev/null 2>&1 & )   # logger starts AFTER the real work, never blocks it
+HELPER_EOF
+}
+
+# ---- 5b. ulset-launch : runs Windows programs via Wine and logs their errors --
+write_launcher() { write_exec "$ULSET_LAUNCHER" <<'LAUNCH_EOF'
+#!/usr/bin/env bash
+# ulset-launch - opens whatever a ULSET shortcut points to, and logs failures.
+#   Windows GAME (.exe, --kind game) -> Proton: umu-launcher (GE-Proton) or an installed Proton build;
+#                                       Wine only when no Proton exists, or when YOU choose it (games.conf / "as APP (Wine)")
+#   Windows APP  (.exe/.msi/.bat/.lnk) -> Wine (your own prefix is never touched by Proton)
+#   executables and .sh scripts        -> run directly
+#   everything else (txt, doc, pdf, folders...) -> your default application
+# Options:  --kind game|app   --renderer dxvk|wined3d   --diag (log + on-screen DXVK info for troubleshooting)
+set -u
+ULSET_LIB="${XDG_DATA_HOME:-$HOME/.local/share}/ulset/lib/ulset-common.sh"
+[[ -r $ULSET_LIB ]] || { echo "ULSET library missing: $ULSET_LIB" >&2; exit 1; }
+. "$ULSET_LIB"
+
+kind=app; renderer=""; diag=${ULSET_DIAG:-0}
+while [[ ${1:-} == --* ]]; do
+    case $1 in
+        --kind)     [[ $# -ge 2 ]] || break; kind=$2; shift 2 ;;
+        --renderer) [[ $# -ge 2 ]] || break; renderer=$2; shift 2 ;;
+        --diag)     diag=1; shift ;;
+        *)          break ;;
+    esac
+done
+target=${1:-}
+[[ -n $target ]] || { echo "Usage: ulset-launch [--kind game|app] [--renderer dxvk|wined3d] [--diag] <file-or-folder>" >&2; exit 2; }
+target=$(readlink -f -- "$target")
+name=${target##*/}
+dir=${target%/*}; [[ -d $target ]] && dir=$target
+
+if [[ ! -e $target ]]; then
+    ulset_log ERROR "LAUNCH: file not found: $target"
+    ulset_notify "launch" "ULSET - File not found" "$target"$'\n'"Không tìm thấy tệp (đã bị xóa hoặc di chuyển?)." critical 10000
+    exit 1
+fi
+
+ext=""; [[ $name == *.* ]] && ext=${name##*.} && ext=${ext,,}
+mode=open
+if [[ -f $target ]]; then
+    case $ext in
+        exe|msi|bat|lnk) mode=wine ;;
+        sh)              mode=bash ;;
+        *)
+            # NTFS / exFAT / FAT partitions mark EVERY file as executable, so the x bit proves
+            # nothing. Treat a file as a program only if it really is an ELF binary or a "#!" script.
+            if [[ -x $target ]]; then
+                hdr=$(head -c4 -- "$target" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+                case $hdr in 7f454c46*|2321*) mode=native ;; esac
+            fi ;;
+    esac
+fi
+
+# ---- which runner? games -> Proton, everything else -> Wine ---------------------
+runner=""; why=""
+ULSET_ENGINE=""; ULSET_PROTON_DIR=""
+if [[ $mode == wine ]]; then
+    runner=wine
+    if [[ $kind == game && $ext == exe ]]; then
+        want=$(ulset_game_opt "$target" engine | head -n1)
+        [[ -n $renderer ]] || renderer=$(ulset_game_opt "$target" renderer | head -n1)
+        if [[ $want == wine ]]; then
+            why="games.conf says engine=wine"
+        elif ulset_proton_engine; then
+            runner=proton
+            ulset_log INFO "RUNNER: $name -> Proton (engine=$ULSET_ENGINE, $(ulset_have umu-run && echo "umu-run=$(command -v umu-run)" || echo "no umu-run"), proton=$ULSET_PROTON_DIR)"
+        else
+            if ulset_bgo_wine_only; then why="BGO Wine-only edition detected"; else why="no Proton available (install umu-launcher or a Proton build)"; fi
+        fi
+    fi
+fi
+[[ ${ULSET_DRY_RUN:-} == 1 ]] && { echo "mode=$mode runner=${runner:-none} engine=${ULSET_ENGINE:-none}${ULSET_PROTON_DIR:+ proton=$ULSET_PROTON_DIR}${renderer:+ renderer=$renderer}"; exit 0; }   # used by the self-test
+( ulset_ensure_daemon >/dev/null 2>&1 & )
+
+# ---- default application -------------------------------------------------------
+open_default() {
+    local tmp o rc
+    tmp=$(mktemp) || return 1
+    for o in "xdg-open" "kde-open" "kde-open6" "gio open" "exo-open" "gnome-open"; do
+        ulset_have "${o%% *}" || continue
+        # shellcheck disable=SC2086
+        $o "$target" >"$tmp" 2>&1
+        rc=$?
+        if (( rc == 0 )); then
+            ulset_log INFO "OPEN: $name via ${o%% *}"
+            rm -f "$tmp"; return 0
+        fi
+        ulset_log WARN "OPEN: ${o%% *} failed for $name (rc=$rc): $(head -c 300 "$tmp" | tr '\n' ' ')"
+    done
+    rm -f "$tmp"
+    return 1
+}
+
+if [[ $mode == open ]]; then
+    if open_default; then exit 0; fi
+    ulset_log ERROR "OPEN: no opener could open $target (is an application installed for this file type?)"
+    ulset_notify "launch" "ULSET - Cannot open $name" "No application opened this file. Log: $ULSET_LOG"$'\n'"Không mở được tệp - có thể chưa cài ứng dụng phù hợp." critical 12000
+    exit 1
+fi
+
+# ---- Proton command (umu-launcher or direct) ------------------------------------
+# Prefix choice for Proton (umu): when BGO (BigLinux Gaming Optimizer) provisioned its shared prefix
+# (native d3dcompiler_47, vcrun, xact ...), use it, so games that compile shaders at run time render
+# correctly. Without BGO each game gets its own clean prefix; nothing is installed into it here.
+# games.conf:  <glob> prefix=own   -> always use this game's own prefix
+bgo_prefix() {
+    local d=${BGO_PROTON_PREFIX:-$HOME/.local/share/protonprefixes/gaming}
+    [[ -d $d/drive_c ]] && printf '%s' "$d"
+}
+check_prefix() {   # check_prefix <prefix>: hint only, never installs anything
+    local sz
+    sz=$(stat -c %s "$1/drive_c/windows/system32/d3dcompiler_47.dll" 2>/dev/null || echo 0)
+    if (( sz < 1000000 )); then
+        ulset_log WARN "PREFIX: no native d3dcompiler_47 in $1. Games that compile shaders at run time can show BLACK 3D models. Fix: install BigLinux Gaming Optimizer (bgo-components) or run: umu-run winetricks d3dcompiler_47 (with WINEPREFIX=$1)"
+    fi
+}
+
+# First start of a prefix (or after Proton was updated) makes Wine update it ("wineboot -u"). With a
+# display that can pop up "rundll32.exe could not be started". Do the update once WITHOUT a display
+# (same approach as BGO), then start the game normally.
+boot_prefix() {   # boot_prefix <umu-prefix>
+    local pfx=$1 mark ver
+    mark="$pfx/.ulset_booted"
+    ver=$(ls -1 "$HOME/.local/share/Steam/compatibilitytools.d" "$HOME/.local/share/umu/compatibilitytools" /usr/share/steam/compatibilitytools.d 2>/dev/null | grep -i proton | sort -V | tail -1)
+    ver="${ver:-${ULSET_PROTON_DIR##*/}}"
+    [[ -f $mark && $(cat "$mark" 2>/dev/null) == "$ver" ]] && return 0
+    ulset_log INFO "PREFIX: headless update of $pfx (Proton ${ver:-?})"
+    mkdir -p "$pfx"
+    if env DISPLAY= WAYLAND_DISPLAY= WINEDEBUG=-all timeout 900 umu-run wineboot -u >/dev/null 2>&1; then
+        printf '%s\n' "$ver" > "$mark"
+    else
+        ulset_log WARN "PREFIX: headless update did not finish; the game will start anyway"
+    fi
+}
+
+setup_proton() {
+    local gameid pfx
+    export STORE=none
+    if [[ $ULSET_ENGINE == umu ]]; then
+        pfx=$(ulset_game_opt "$target" prefix | head -1)
+        if [[ $pfx != own ]] && pfx=$(bgo_prefix); then
+            ulset_log INFO "PREFIX: using the BGO shared Proton prefix $pfx"
+        else
+            pfx="$(ulset_prefix_for "$target").umu"
+        fi
+        gameid=$(ulset_gameid_for "$target")
+        if [[ ! -d $pfx/drive_c ]]; then
+            ulset_notify "launch-first" "ULSET - First launch of $name" "Creating this game's Proton prefix - it can take up to a minute."$'\n'"Đang tạo prefix Proton lần đầu, có thể mất tới 1 phút." normal 10000
+        fi
+        if [[ $ULSET_PROTON_DIR == GE-Proton ]]; then
+            ulset_notify "launch-dl" "ULSET - GE-Proton" "No Proton installed yet: umu downloads GE-Proton on the first start (Internet needed, a few hundred MB)."$'\n'"Chưa có Proton: umu sẽ tải GE-Proton lần đầu (cần Internet, vài trăm MB)." normal 15000
+        fi
+        mkdir -p "$pfx"
+        export WINEPREFIX="$pfx" GAMEID="$gameid" PROTONPATH="$ULSET_PROTON_DIR"
+        boot_prefix "$pfx"
+        check_prefix "$pfx"
+        cmd=(umu-run "$target")
+        ver="Proton via umu-run: ${ULSET_PROTON_DIR##*/} | gameid: $gameid | prefix: $pfx"
+    else
+        pfx=$(ulset_prefix_for "$target")
+        if [[ ! -d $pfx/pfx ]]; then
+            ulset_notify "launch-first" "ULSET - First launch of $name" "Creating this game's Proton prefix - it can take up to a minute."$'\n'"Đang tạo prefix Proton lần đầu, có thể mất tới 1 phút." normal 10000
+        fi
+        mkdir -p "$pfx"
+        export STEAM_COMPAT_DATA_PATH="$pfx" STEAM_COMPAT_CLIENT_INSTALL_PATH="$(ulset_steam_root)"
+        cmd=("$ULSET_PROTON_DIR/proton" run "$target")
+        ver="Proton direct: ${ULSET_PROTON_DIR##*/} | prefix: $pfx"
+    fi
+    [[ $renderer == wined3d ]] && export PROTON_USE_WINED3D=1   # OpenGL (WineD3D) instead of Vulkan (DXVK)
+    if ! ulset_vulkan32_ok; then
+        ulset_log WARN "PREFLIGHT: no 32-bit Vulkan loader. 32-bit games show a BLACK window under Proton."
+        ulset_notify "vk32" "ULSET - 32-bit Vulkan missing" "32-bit games may show a black screen. Install the 32-bit Vulkan driver, e.g. (Arch/BigLinux): lib32-vulkan-icd-loader lib32-vulkan-radeon (AMD)."$'\n'"Thiếu Vulkan 32-bit: game 32-bit có thể bị đen màn hình." normal 15000
+    fi
+}
+
+# ---- programs (Wine / Proton / native / script) ---------------------------------
+cmd=(); ver=""
+if [[ $mode == wine ]]; then
+    WINE_BIN=""
+    if [[ $runner == wine ]]; then
+        [[ $kind == game && -n $why ]] && ulset_log INFO "RUNNER: $name -> Wine ($why)"
+        WINE_BIN=$(command -v wine || command -v wine64 || true)
+        if [[ -z $WINE_BIN ]]; then
+            if [[ $ext == exe ]] && ulset_proton_engine; then
+                runner=proton
+                ulset_log WARN "RUNNER: Wine is not installed - running $name with Proton instead"
+            else
+                ulset_log ERROR "LAUNCH: Wine is not installed, cannot run $name"
+                ulset_notify "launch" "ULSET - Wine not found" "Install it with:  $(ulset_install_hint wine)"$'\n'"Chưa cài Wine - hãy cài rồi thử lại." critical 15000
+                exit 127
+            fi
+        fi
+    fi
+    # Report (never block) well-known anti-cheat files that Wine may not support.
+    scan_anticheat() {
+        local hits
+        hits=$(timeout 3 find "$1" -maxdepth 2 \( -iname 'EasyAntiCheat*' -o -iname 'BEService*' -o -iname 'BattlEye*' \
+            -o -iname 'vgc.exe' -o -iname 'FACEIT*' -o -iname 'xigncode*' -o -iname 'GameGuard*' -o -iname 'npgg*' \
+            -o -iname 'pnkbstr*' -o -iname 'mhyprot*' \) -printf '%f\n' 2>/dev/null | sort -u | head -5 | paste -sd, -)
+        [[ -n $hits ]] || return 0
+        ulset_log WARN "ANTICHEAT: $hits found next to $name. Online play may be blocked under Wine unless the developer enabled Linux support (see areweanticheatyet.com)"
+        ulset_notify "anticheat" "ULSET - Anti-cheat detected" "$hits"$'\n'"Online play may not work on Linux unless the game supports it (areweanticheatyet.com)."$'\n'"Có thể không chơi online được trên Linux." normal 12000
+    }
+    ( scan_anticheat "$dir" >/dev/null 2>&1 ) &
+    if [[ $runner == proton ]]; then
+        setup_proton
+    else
+        export WINEDEBUG="${WINEDEBUG:-fixme-all,err+all}"
+        if [[ $ext == exe ]]; then cmd=("$WINE_BIN" "$target"); else cmd=("$WINE_BIN" start /wait /unix "$target"); fi
+        ver=$("$WINE_BIN" --version 2>/dev/null)
+    fi
+elif [[ $mode == bash ]]; then
+    cmd=(bash "$target"); ver="bash"
+else
+    cmd=("$target"); ver="native"
+fi
+
+# ---- per-game environment from games.conf ---------------------------------------
+if [[ $mode == wine ]]; then
+    while IFS= read -r kv; do
+        [[ $kv == *=* ]] && export "$kv"
+    done < <(ulset_game_opt "$target" env)
+fi
+
+# ---- troubleshooting mode: ulset-launch --diag --kind game game.exe ----------------
+if [[ $diag == 1 || ${ULSET_PROTON_LOG:-} == 1 ]] && [[ $mode == wine ]]; then
+    export DXVK_LOG_LEVEL=info
+    if [[ $runner == proton ]]; then
+        mkdir -p "$ULSET_LOG_DIR/proton"
+        export PROTON_LOG=1 PROTON_LOG_DIR="$ULSET_LOG_DIR/proton"
+    fi
+    if [[ $diag == 1 ]]; then
+        export DXVK_HUD="${DXVK_HUD:-devinfo,api,version,fps}"   # on-screen: GPU, D3D version, DXVK version, FPS
+        ulset_log INFO "DIAG: runner=$runner engine=${ULSET_ENGINE:-none} renderer=${renderer:-dxvk} vulkan32=$(ulset_vulkan32_ok && echo yes || echo NO)"
+        ulset_log INFO "DIAG: GPU: $(lspci 2>/dev/null | grep -Ei 'vga|3d controller' | sed 's/^[^ ]* //' | paste -sd';' -)"
+        ulset_log INFO "DIAG: Vulkan: $(timeout 15 vulkaninfo --summary 2>/dev/null | grep -E 'deviceName' | sed -E 's/.*= *//' | sort -u | paste -sd';' -)"
+        ulset_log INFO "DIAG: session=${XDG_SESSION_TYPE:-?} | Proton logs: $ULSET_LOG_DIR/proton"
+    fi
+fi
+
+cd "$dir" 2>/dev/null || true
+ulset_log INFO "START: $name | $mode/${runner:-direct} | kind=$kind | ${ver:-} | $target"
+start=$SECONDS
+"${cmd[@]}" 2>&1 | ulset_pipe_log "APP:$name"
+rc=${PIPESTATUS[0]}
+dur=$(( SECONDS - start ))
+
+# Proton failed right at the start but Wine exists: run the program with Wine instead.
+if (( rc != 0 && dur < 15 )) && [[ $runner == proton && $ext == exe && ${ULSET_NO_FALLBACK:-} != 1 ]]; then
+    WINE_BIN=$(command -v wine || command -v wine64 || true)
+    if [[ -n $WINE_BIN ]]; then
+        ulset_log WARN "FALLBACK: Proton failed for $name (rc=$rc after ${dur}s) - retrying with Wine"
+        ulset_notify "fallback" "ULSET - $name" "Proton did not start it, trying Wine."$'\n'"Proton không chạy được, thử bằng Wine." normal 8000
+        runner=wine; ver=$("$WINE_BIN" --version 2>/dev/null)
+        unset WINEPREFIX GAMEID PROTONPATH STORE PROTON_USE_WINED3D STEAM_COMPAT_DATA_PATH STEAM_COMPAT_CLIENT_INSTALL_PATH
+        cmd=("$WINE_BIN" "$target")
+        ulset_log INFO "START: $name | wine/fallback | $ver | $target"
+        start=$SECONDS
+        "${cmd[@]}" 2>&1 | ulset_pipe_log "APP:$name"
+        rc=${PIPESTATUS[0]}
+        dur=$(( SECONDS - start ))
+    fi
+fi
+
+if (( rc != 0 && dur < 15 )); then
+    ulset_log ERROR "EXIT: $name closed after ${dur}s with code $rc (probably failed to start)"
+    [[ $runner == proton ]] && ulset_log INFO "HINT: run  ulset-launch --diag --kind game \"$target\"  and read the log; or add a rule to $ULSET_GAMES_CONF (engine=wine / renderer=wined3d)"
+    ulset_notify "launch" "ULSET - $name closed unexpectedly" "Exit code $rc after ${dur}s. Log: $ULSET_LOG"$'\n'"Ứng dụng đóng bất thường." critical 12000
+else
+    ulset_log INFO "EXIT: $name code=$rc after ${dur}s"
+fi
+exit "$rc"
+LAUNCH_EOF
+}
+
+
+# ==============================================================================
+# [ 7. PROTON STATUS / SETTINGS ]
+# ==============================================================================
+proton_status() {
+    local n
+    ulset_detect_env
+    if ulset_proton_disabled; then
+        say "Proton is switched off: games run with Wine." "Proton đang tắt: game chạy bằng Wine."
+    elif ulset_proton_engine; then
+        if [[ $ULSET_ENGINE == umu ]]; then
+            say "Games run with Proton through umu-launcher: ${ULSET_PROTON_DIR##*/}" "Game chạy bằng Proton qua umu-launcher: ${ULSET_PROTON_DIR##*/}"
+            [[ $ULSET_PROTON_DIR == GE-Proton ]] && echo "   (no local Proton yet: umu downloads GE-Proton on the first game start - Internet needed)"
+        else
+            say "Games run with an installed Proton directly: ${ULSET_PROTON_DIR##*/}" "Game chạy trực tiếp bằng Proton đã cài: ${ULSET_PROTON_DIR##*/}"
+        fi
+        echo "   $ULSET_PROTON_DIR"
+    else
+        say "No Proton found: games run with Wine." "Không tìm thấy Proton: game chạy bằng Wine."
+    fi
+    n=$(ulset_proton_candidates | wc -l)
+    echo "   Proton versions found: $n   | per-game prefixes: $ULSET_HOME_DIR/prefixes | rules: $ULSET_GAMES_CONF"
+}
+
+proton_settings() {
+    prepare_env
+    local lines=() i choice nm dir conf_dir="${ULSET_PROTON_CONF%/*}"
+    mapfile -t lines < <(ulset_proton_candidates)
+    echo "--------------------------------------------------------------"
+    proton_status
+    if (( ${#lines[@]} == 0 )); then
+        say "Install Proton (Steam, ProtonUp-Qt, GE-Proton...) and run this again." "Hãy cài Proton rồi chạy lại mục này."
+        return 0
+    fi
+    echo "  Choose the Proton used for GAMES / Chọn Proton dùng cho GAME:"
+    echo "   0) Automatic - newest GE-Proton first (recommended / khuyên dùng)"
+    for i in "${!lines[@]}"; do
+        IFS='|' read -r _ nm dir <<<"${lines[$i]}"
+        printf '   %d) %s   [%s]\n' $((i + 1)) "$nm" "$dir"
+    done
+    echo "   n) Never use Proton - games run with Wine / Không dùng Proton"
+    read -rp "Select / Chọn: " choice || return 0
+    mkdir -p "$conf_dir"
+    case $choice in
+        0) printf 'USE_PROTON=auto\n' > "$ULSET_PROTON_CONF"; ulset_log INFO "PROTON: set to automatic" ;;
+        n|N) printf 'USE_PROTON=never\n' > "$ULSET_PROTON_CONF"; ulset_log INFO "PROTON: disabled (Wine only)" ;;
+        ''|*[!0-9]*) echo "No change / Không đổi." ; return 0 ;;
+        *)
+            if (( choice >= 1 && choice <= ${#lines[@]} )); then
+                IFS='|' read -r _ nm dir <<<"${lines[$((choice - 1))]}"
+                printf 'USE_PROTON=auto\nPROTON_DIR=%s\n' "$dir" > "$ULSET_PROTON_CONF"
+                ulset_log INFO "PROTON: set to $nm ($dir)"
+            else echo "No change / Không đổi."; return 0; fi ;;
+    esac
+    proton_status
+}
+
+
+# ==============================================================================
+# [ 6. DESKTOP INTEGRATION ]  Dolphin right-click action (all inside your home folder)
+# ==============================================================================
+FM_DOLPHIN="$ULSET_DATA_HOME/kio/servicemenus/send_to_desktop.desktop"
+FM_DOLPHIN_WIN="$ULSET_DATA_HOME/kio/servicemenus/send_to_desktop_windows.desktop"
+OLD_HELPER_V11="$HOME/.local/share/ulset_shortcut_builder.sh"   # helper of the previous version
+
+desktop_dir() {
+    local d
+    d=$(xdg-user-dir DESKTOP 2>/dev/null)
+    [[ -n $d && $d != "$HOME" && -d $d ]] || d="$HOME/Desktop"
+    printf '%s' "$d"
+}
+
+install_menu() {
+    mkdir -p "${FM_DOLPHIN%/*}" || return 1
+    cat > "$FM_DOLPHIN" <<EOF
+[Desktop Entry]
+Type=Service
+ServiceTypes=KonqPopupMenu/Plugin
+MimeType=all/all;
+X-KDE-Priority=TopLevel
+Actions=sendToDesktop;
+
+[Desktop Action sendToDesktop]
+Name=Send to Desktop
+Name[vi]=Gửi ra Desktop
+Icon=desktop
+Exec="$ULSET_HELPER" --target desktop %F
+EOF
+    chmod 755 "$FM_DOLPHIN"
+    rm -f "$FM_DOLPHIN_WIN"   # older versions had a long "as GAME / as APP" menu
+    ulset_log INFO "FM: Dolphin service menus written"
+    [[ -e $FM_DOLPHIN ]]
+}
+
+remove_menu() {
+    rm -f "$FM_DOLPHIN" "$FM_DOLPHIN_WIN"
+    ulset_log INFO "FM: Dolphin service menus removed"
+}
+
+list_desktop_shortcuts() {   # our shortcuts on the Desktop
+    local d f; d=$(desktop_dir)
+    for f in "$d"/*.desktop; do
+        [[ -e $f ]] && grep -qs '^X-ULSET-Source=' "$f" && printf '%s\n' "$f"
+    done
+    return 0
+}
+
+write_patch_history() {
+    mkdir -p "$ULSET_LOG_DIR"
+    cat > "$ULSET_LOG_DIR/ai_desktop_patch_history.json" <<EOF
 {
-  "project": "ULSET",
-  "author": "AI Collaborator",
+  "project": "ULSET_Desktop",
+  "current_version": "$ULSET_VERSION",
+  "generated_at": "$(date -Is)",
   "patch_history": [
-    {"patch_id": "V1", "scope": "Log Separation", "fix": "Rename log system to menushortcut_system.log"},
-    {"patch_id": "V2", "scope": "Printf Escape Error", "fix": "Convert printf flags to secure echo strings to bypass option dash error"},
-    {"patch_id": "V3", "scope": "Shortcut Engine Fix", "fix": "Rebuild flattened menu text parsing to guarantee shortcut file creation"}
+    {"patch_id": "V1-V10", "scope": "Core & Runtime", "fix": "Separate logs, fix syntax, implement Proton priority"},
+    {"patch_id": "V11.1", "scope": "Ace Online", "problem": "Ace Online (Sky-Fighter) shows black 3D models under Proton", "fix": "Was routed to Wine; V12 routes it to Proton again so the real cause can be fixed"},
+    {"patch_id": "V12", "date": "2026-12-10", "scope": "Shared engine, machines without Wine/Proton", "problem": "Direct 'proton run' without the Steam Runtime container, a fake Steam root, Proton builds installed by umu not found, no fallback when Wine or Proton is missing", "fix": "Games run with umu-launcher (GE-Proton, no Steam needed) or an installed Proton directly; Wine fallback; missing Wine/umu-launcher is added (add-only); every game incl. Sky-Fighter goes to Proton; 'safe graphics' (WineD3D) option; games.conf per-game rules; --diag troubleshooting mode"}
   ]
 }
 EOF
 }
 
-# --- [ 7. SILENT DEPENDENCY CHECK & DEPLOYMENT / CÀI ĐẶT NGẦM SHORTCUT ] ---
-core_install_workflow() {
-    ERROR_COUNT=0
-    send_notification "ULSET Status" "Deployment initiated. Configuring services silently... / Đang triển khai..." "normal"
-
-    # Verify basic native file extensions processing utilities (No wine upgrades or removals)
-    if ! command -v wine >/dev/null 2>&1; then
-        echo "Installing missing core binary execution parsing tool..." >> "$LOG_FILE"
-        case "$OS_FAMILY" in
-            arch) pkexec pacman -S --noconfirm --needed wine icoutils >/dev/null 2>&1 || sudo pacman -S --noconfirm --needed wine icoutils >/dev/null 2>&1 ;;
-            debian) sudo apt-get update -qq && sudo apt-get install -y -qq wine icoutils >/dev/null 2>&1 ;;
-            fedora) sudo dnf install -y -q wine icoutils >/dev/null 2>&1 ;;
-        esac
-    fi
-
-    # Create the Dolphin service menu securely line-by-line to prevent nesting token crashes
-    mkdir -p "$(dirname "$MENU_FILE")"
-    echo "[Desktop Entry]" > "$MENU_FILE"
-    echo "Type=Service" >> "$MENU_FILE"
-    echo "ServiceTypes=KonqPopupMenu/Plugin" >> "$MENU_FILE"
-    echo "MimeType=all/all;" >> "$MENU_FILE"
-    echo "X-KDE-Priority=TopLevel" >> "$MENU_FILE"
-    echo "Actions=sendToDesktop;" >> "$MENU_FILE"
-    echo "" >> "$MENU_FILE"
-    echo "[Desktop Action sendToDesktop]" >> "$MENU_FILE"
-    echo "Name=Send to Desktop (Create Shortcut)" >> "$MENU_FILE"
-    echo "Name[vi]=Gửi ra Desktop (Tạo Shortcut)" >> "$MENU_FILE"
-    echo "Icon=desktop" >> "$MENU_FILE"
-    
-    # Inject the core execution pipeline smoothly
-    echo "Exec=bash -c 'filepath=\"%F\"; filename=\$(basename \"\$filepath\"); dirname=\$(dirname \"\$filepath\"); ext=\"\${filename##*.}\"; ext_lc=\$(echo \"\$ext\" | tr \"[:upper:]\" \"[:lower:]\"); desktopfile=\"\$HOME/Desktop/\${filename%.*}.desktop\"; if [ \"\$ext_lc\" = \"exe\" ]; then execcmd=\"wine \\\"\$filepath\\\"\"; iconpath=\"\$HOME/.local/share/icons/\${filename%.*}.png\"; mkdir -p \"\$HOME/.local/share/icons\"; wrestool -x -t 14 \"\$filepath\" -o \"\$iconpath\" 2>/dev/null || icotool -x -o \"\$iconpath\" \"\$filepath\" 2>/dev/null || iconpath=\"wine\"; else execcmd=\"xdg-open \\\"\$filepath\\\"\"; iconpath=\"text-x-generic\"; case \"\$ext_lc\" in doc|docx) iconpath=\"x-office-document\" ;; xls|xlsx) iconpath=\"x-office-spreadsheet\" ;; ppt|pptx) iconpath=\"x-office-presentation\" ;; pdf) iconpath=\"application-pdf\" ;; png|jpg|jpeg|gif) iconpath=\"image-x-generic\" ;; txt) iconpath=\"text-x-generic\" ;; esac; fi; echo -e \"[Desktop Entry]\\\\nType=Application\\\\nName=\${filename%.*}\\\\nExec=\$execcmd\\\\nPath=\$dirname\\\\nIcon=\$iconpath\\\\nTerminal=false\" > \"\$desktopfile\"; chmod +x \"\$desktopfile\"'" >> "$MENU_FILE"
-
-    if [ -f "$MENU_FILE" ]; then
-        chmod +x "$MENU_FILE"
-        killall dolphin 2>/dev/null
-        send_notification "Success / Thành Công" "Integration complete! 'Send to Desktop' active. / Cài đặt phím tắt thành công!" "low"
-    else
-        log_error "Failed to write target service menu file object"
-        send_notification "Warning / Cảnh Báo" "Completed with errors. Check logs." "critical"
-    fi
+# ==============================================================================
+# [ 8. ACTIONS ]
+# ==============================================================================
+quick_test() {
+    local f tmpd src desk out i
+    echo "  Self-test / Kiểm tra tự động:"
+    for f in "$ULSET_HELPER" "$ULSET_LAUNCHER"; do
+        if [[ -x $f ]] && bash -n "$f" 2>/dev/null; then echo "    [PASS] Program OK: ${f##*/}"; else fail "Program missing or broken: $f"; fi
+    done
+    if [[ -e $FM_DOLPHIN ]]; then echo "    [PASS] Right-click action installed"; else fail "Right-click action missing"; fi
+    tmpd=$(mktemp -d); src="$tmpd/ULSET desktop test.txt"; printf 'test\n' > "$src"
+    "$ULSET_HELPER" --target desktop "$src" >/dev/null 2>&1
+    desk=""
+    for (( i = 0; i < 20; i++ )); do
+        desk=$(grep -lxF "X-ULSET-Source=$src" "$(desktop_dir)"/*.desktop 2>/dev/null | head -n1)
+        [[ -n $desk ]] && break
+        sleep 0.25
+    done
+    if [[ -n $desk ]]; then echo "    [PASS] Helper created a Desktop shortcut"; rm -f "$desk"; else fail "Helper did NOT create a Desktop shortcut"; fi
+    mkdir -p "$tmpd/Ace/Res-Tex" "$tmpd/Ace/Res-Map"; printf MZ > "$tmpd/Ace/SkyClient.exe"
+    out=$(ULSET_DRY_RUN=1 "$ULSET_LAUNCHER" --kind game "$tmpd/Ace/SkyClient.exe" 2>&1)
+    if ulset_proton_engine; then want=runner=proton; else want=runner=wine; fi
+    if [[ $out == *$want* ]]; then echo "    [PASS] Sky-Fighter / Ace Online is treated like any other game ($want)"; else fail "Sky-Fighter routing unexpected (wanted $want): ${out:-no output}"; fi
+    rm -rf "$tmpd"
+    if ulset_proton_engine; then echo "    [PASS] Proton ready for games: $ULSET_ENGINE / ${ULSET_PROTON_DIR##*/}"
+    else echo "    [WARN] No Proton: games will run with Wine"; fi
+    if ulset_have wine || ulset_have wine64; then echo "    [PASS] Wine present"; else echo "    [WARN] Wine not installed: apps will not run until it is installed"; fi
+    ulset_vulkan32_ok || echo "    [WARN] 32-bit Vulkan loader missing: 32-bit games show a BLACK screen under Proton"
 }
 
-# --- [ 8. SAFE CLEAN REVERSION / GỠ BỎ MÔ TRƯỜNG SHORTCUT ] ---
-core_remove_workflow() {
-    send_notification "ULSET Status" "Reversion stack executed. Purging menu configuration... / Đang gỡ bỏ..." "normal"
-    if [ -f "$MENU_FILE" ]; then
-        rm -f "$MENU_FILE"
-        killall dolphin 2>/dev/null
-    fi
-    send_notification "Cleaned / Đã Làm Sạch" "Dolphin context menu purged. Stock Wine preserved. / Khôi phục hệ thống sạch sẽ." "low"
+install_all() {
+    prepare_env
+    ERR_LIST=(); STEP=0; STEP_TOTAL=5
+    ulset_log INFO "===== INSTALL (Desktop) start ($ULSET_VERSION) ====="
+    step "Checking your system" "Đang kiểm tra hệ thống"
+    ulset_env_snapshot
+    echo "  OS: $ULSET_OS_PRETTY | Desktop: $ULSET_DE | Session: $ULSET_SESSION | Packages: $ULSET_PKG_MGR"
+    ulset_have dolphin || warn "Dolphin not found: the right-click action is for Dolphin (KDE). Elsewhere use: ulset-create-shortcut --target desktop <file>"
+
+    step "Checking Wine and Proton (adds only what is missing, never upgrades)" "Kiểm tra Wine và Proton (chỉ bổ sung nếu thiếu, không nâng cấp)"
+    ensure_wine_stack
+    ensure_proton_stack
+
+    step "Installing helper programs" "Đang cài các chương trình hỗ trợ"
+    mkdir -p "$ULSET_BIN_DIR" "$ULSET_ICON_DIR"
+    write_helper   || fail "Could not write $ULSET_HELPER"
+    write_launcher || fail "Could not write $ULSET_LAUNCHER"
+    rm -f "$OLD_HELPER_V11"
+    "$ULSET_HELPER" --target desktop --regenerate   # re-write shortcuts made by this tool earlier
+
+    step "Adding the right-click action 'Send to Desktop'" "Thêm mục chuột phải 'Gửi ra Desktop'"
+    install_menu || fail "Could not write the right-click action"
+    write_patch_history
+    ulset_refresh_menu full
+
+    step "Running a quick self-test" "Chạy kiểm tra tự động"
+    quick_test
+
+    ulset_log INFO "===== INSTALL (Desktop) end: ${#ERR_LIST[@]} error(s) ====="
+    finish_report "Install"
+    local rc=$?
+    echo "  If the right-click entry is missing, close and reopen Dolphin."
+    echo "  Nếu chưa thấy mục chuột phải, hãy đóng và mở lại Dolphin."
+    echo "  Shortcuts made by the old version are not converted: create them again with the right-click action."
+    echo "  Shortcut cũ của phiên bản trước không tự chuyển đổi: hãy tạo lại bằng chuột phải."
+    return $rc
 }
 
-# --- [ 9. BILINGUAL ANTI-CONFLICT CONTROL PANEL / MENU ĐIỀU KHIỂN SONG NGỮ ] ---
-main_menu() {
-    spawn_logging_daemon
-    write_ai_metadata
-    clear
-    echo "=========================================================="
-    echo "    UNIVERSAL SHORTCUT ENVIRONMENT MANAGER SYSTEM (ULSET) "
-    echo "    TRÌNH QUẢN LÝ MÔ TRƯỜNG SHORTCUT ĐA NỀN TẢNG          "
-    echo "=========================================================="
-    echo " Host System OS: $OS_FAMILY | Session: $DISPLAY_SERVER | DE: $DE_ENV"
-    echo " Active User: $CURRENT_USER | Log: ~/Documents/ULSET_Logs/"
-    echo "----------------------------------------------------------"
-    
-    if [ -f "$MENU_FILE" ]; then
-        echo " [DISABLED] 1. Install 'Send to Desktop' Context Shortcut Engine"
-        echo "            [Môi trường dịch vụ chuột phải đang HOẠT ĐỘNG]"
-        echo " [ACTIVE]   2. Remove & Purge 'Send to Desktop' Context Shortcut Engine"
-        echo "            [Gỡ bỏ dịch vụ chuột phải khỏi hệ thống sạch sẽ]"
-        SCRIPT_EXISTS=1
-    else
-        echo " [ACTIVE]   1. Install 'Send to Desktop' Context Shortcut Engine"
-        echo "            [Cài đặt & tích hợp dịch vụ phím tắt chuột phải]"
-        echo " [DISABLED] 2. Remove & Purge 'Send to Desktop' Context Shortcut Engine"
-        echo "            [Môi trường dịch vụ chưa cài đặt trên hệ thống]"
-        SCRIPT_EXISTS=0
-    fi
-    echo ""
-    echo " 0. Safe Exit Framework / Thoát ứng dụng"
-    echo "=========================================================="
-    read -p "Select Action / Chọn Lựa Chọn (0-2): " USER_ACTION
+purge_desktop_shortcuts() {   # removes the shortcuts of this tool from the Desktop
+    local f n=0
+    while IFS= read -r f; do
+        [[ -n $f ]] || continue
+        rm -f "$f" "$ULSET_ICON_DIR/$(basename "$f" .desktop).png"; n=$((n + 1))
+    done < <(list_desktop_shortcuts)
+    ulset_log INFO "PURGE(desktop): removed $n shortcut(s)"
+    PURGED=$n
+}
 
-    case "$USER_ACTION" in
-        1)
-            if [ $SCRIPT_EXISTS -eq 1 ]; then
-                echo "❌ Error: Shortcut engine already deployed! Redirecting..."
-                sleep 1.5; main_menu
-            else
-                echo -n "--> Executing secure silent deployment sequence... "
-                core_install_workflow &
-                show_loading $!
-                echo " [DONE]"
-                sleep 1; main_menu
+purge_action() {
+    prepare_env
+    ERR_LIST=(); STEP=0; STEP_TOTAL=1
+    step "Removing ULSET shortcuts from the Desktop" "Xóa các shortcut ULSET trên Desktop"
+    purge_desktop_shortcuts
+    say "Removed $PURGED shortcut(s)." "Đã xóa $PURGED shortcut."
+    finish_report "Purge"
+}
+
+uninstall_all() {
+    prepare_env
+    ERR_LIST=(); STEP=0; STEP_TOTAL=3
+    ulset_log INFO "===== UNINSTALL (Desktop) start ====="
+    local n
+    step "Removing the right-click action" "Gỡ mục chuột phải"
+    remove_menu
+    rm -f "$OLD_HELPER_V11"
+
+    n=$(list_desktop_shortcuts | wc -l)
+    step "Desktop shortcuts created by ULSET: $n" "Các shortcut ULSET trên Desktop: $n"
+    if (( n > 0 )); then
+        if ask "Remove those $n shortcut(s) too? (If kept, the launcher stays installed so they keep working)" \
+               "Xóa luôn $n shortcut? (Nếu giữ lại, launcher vẫn được giữ để shortcut còn chạy)" y; then
+            purge_desktop_shortcuts
+        fi
+    fi
+
+    step "Removing helper programs" "Gỡ chương trình hỗ trợ"
+    if startmenu_in_use || desktop_shortcuts_in_use; then
+        say "Kept the shared helper/launcher: shortcuts or the Start Menu tool still use it." \
+            "Giữ lại launcher dùng chung: vẫn còn shortcut hoặc công cụ Start Menu đang dùng."
+    else
+        local pf=0
+        [[ -d $ULSET_HOME_DIR/prefixes ]] && pf=$(find "$ULSET_HOME_DIR/prefixes" -mindepth 1 -maxdepth 1 -type d | wc -l)
+        if (( pf > 0 )); then
+            if ask "Delete $pf game Proton prefix(es)? They hold game saves and settings." \
+                   "Xóa $pf prefix Proton của game? Trong đó có file save và cấu hình game." n; then
+                rm -rf "$ULSET_HOME_DIR/prefixes"
             fi
-            ;;
-        2)
-            if [ $SCRIPT_EXISTS -eq 0 ]; then
-
-echo "❌ Error: Target deployment stack not found! Redirecting..."
-sleep 1.5; main_menu
-else
-echo -n "--> Purging deployed configuration files... "
-core_remove_workflow &
-show_loading $!
-echo " [DONE]"
-sleep 1; main_menu
-fi
-;;
-0)
-echo "Exiting Clean. Debugging logging thread remains active until system reboot."
-exit 0
-;;
-*)
-echo "Invalid input / Lựa chọn không hợp lệ."
-sleep 1; main_menu
-;;
-esac
+        fi
+        rm -f "$ULSET_HELPER" "$ULSET_LAUNCHER" "$LIB_FILE"
+        rmdir "$LIB_DIR" 2>/dev/null; rmdir "$ULSET_HOME_DIR" 2>/dev/null
+    fi
+    say "Wine, Proton, BigLinux and every system package were left untouched." "Wine, Proton, BigLinux và các gói hệ thống được giữ nguyên."
+    ulset_log INFO "===== UNINSTALL (Desktop) end ====="
+    finish_report "Uninstall"
 }
-main_menu
+
+wine_check_action() {
+    prepare_env
+    ERR_LIST=(); STEP=0; STEP_TOTAL=1
+    step "Checking Wine and Proton (add-only)" "Kiểm tra Wine và Proton (chỉ bổ sung)"
+    ensure_wine_stack
+    ensure_proton_stack
+    finish_report "Wine/Proton check"
+}
+
+show_status() {
+    ulset_detect_env
+    local i; [[ -x $ULSET_HELPER && -e $FM_DOLPHIN ]] && i="INSTALLED" || i="not installed"
+    echo "ULSET Desktop $ULSET_VERSION: $i | Desktop shortcuts: $(list_desktop_shortcuts | wc -l)"
+    echo "OS: $ULSET_OS_PRETTY | $ULSET_DE | $ULSET_SESSION | Log: $ULSET_LOG"
+    echo "Wine: $(command -v wine 2>/dev/null || echo 'not found') | umu-run: $(command -v umu-run 2>/dev/null || echo 'not found')"
+    proton_status
+}
+
+usage() {
+    cat <<EOF
+ULSET Desktop $ULSET_VERSION - Send to Desktop / Gửi ra Desktop
+
+Usage: $(basename "$0") [--yes] [--install | --uninstall | --status | --help]
+  (no option)   interactive menu / menu tương tác
+  --install     install or update (safe to repeat) / cài hoặc cập nhật
+  --uninstall   remove the right-click action (Wine and Proton stay) / gỡ (giữ Wine, Proton)
+  --status      show what is installed and which engine games use / xem trạng thái
+  --yes         assume the default answer to every question / tự trả lời mặc định
+EOF
+}
+
+# ==============================================================================
+# [ 9. MENU ]
+# ==============================================================================
+main_menu() {
+    local choice st
+    ulset_env_snapshot
+    ulset_log INFO "MENU opened (Desktop v$ULSET_VERSION)"
+    while true; do
+        clear
+        [[ -x $ULSET_HELPER && -e $FM_DOLPHIN ]] && st="INSTALLED / ĐÃ CÀI" || st="NOT INSTALLED / CHƯA CÀI"
+        echo "=============================================================="
+        echo "  ULSET - SEND TO DESKTOP               v$ULSET_VERSION"
+        echo "  Gửi file / thư mục / .exe ra Desktop bằng chuột phải"
+        echo "  Game -> Proton   |   Ứng dụng -> Wine"
+        echo "=============================================================="
+        echo "  OS: $ULSET_OS_PRETTY"
+        echo "  Desktop: $ULSET_DE | Session: $ULSET_SESSION | User: $(id -un)"
+        echo "  Status: $st | Desktop shortcuts: $(list_desktop_shortcuts | wc -l)"
+        echo "  Log: $ULSET_LOG"
+        echo "--------------------------------------------------------------"
+        echo "  1. Install / Update             (Cài đặt / Cập nhật)"
+        echo "  2. Uninstall                    (Gỡ cài đặt - Wine, Proton được giữ lại)"
+        echo "  3. Remove ULSET Desktop shortcuts (Xóa shortcut ULSET trên Desktop)"
+        echo "  4. Check Wine / Proton          (Chỉ bổ sung nếu thiếu, không nâng cấp)"
+        echo "  5. Proton settings for games    (Chọn Proton cho game)"
+        echo "  6. Status                       (Xem trạng thái)"
+        echo "  0. Exit                         (Thoát)"
+        echo "=============================================================="
+        read -rp "Select / Chọn (0-6): " choice || exit 0
+        case "$choice" in
+            1) install_all ;;
+            2) uninstall_all ;;
+            3) purge_action ;;
+            4) wine_check_action ;;
+            5) proton_settings ;;
+            6) show_status ;;
+            0) echo "Bye / Tạm biệt."; exit 0 ;;
+            *) echo "Invalid choice / Lựa chọn không hợp lệ." ;;
+        esac
+        read -rp "Press Enter to continue / Nhấn Enter để tiếp tục..." _ || exit 0
+    done
+}
+
+case "$ACTION" in
+    install)   install_all; exit $? ;;
+    uninstall) uninstall_all; exit $? ;;
+    status)    show_status; exit 0 ;;
+    help)      usage; exit 0 ;;
+    "")        main_menu ;;
+esac
