@@ -61,5 +61,11 @@ chmod +x menushortcut.sh
 * Press **`2`** to cleanly remove the context menu without affecting Wine or existing shortcuts.  
   *Nhấn phím **`2`** để gỡ bỏ sạch sẽ menu chuột phải mà không làm ảnh hưởng đến Wine hay các shortcut đã tạo.*
 
-  Download  https://github.com/dinoking-iot/ULSET-Universal-Linux-Shortcut-Environment-Tweaker/releases/tag/ULSETv1
+Shortcuts are created based on the following order of system priority:
+1. proton
+2. wine
+3. normal
+
+   
+   Download  https://github.com/dinoking-iot/ULSET-Universal-Linux-Shortcut-Environment-Tweaker/releases/tag/ULSETv1
   
