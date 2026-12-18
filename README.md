@@ -67,5 +67,7 @@ Shortcuts are created based on the following order of system priority:
 3. normal
 
    
-   Download  https://github.com/dinoking-iot/ULSET-Universal-Linux-Shortcut-Environment-Tweaker/releases/tag/ULSETv1
+   Download
+   
+   https://github.com/dinoking-iot/ULSET-Universal-Linux-Shortcut-Environment-Tweaker/releases/tag/ULSETv1up17122026
   
