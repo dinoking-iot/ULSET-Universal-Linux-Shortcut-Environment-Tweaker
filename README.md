@@ -60,6 +60,6 @@
 </div>
 
 ---
-• 🤝 Community & Feedback / Cộng đồng & Phản hồi facebook.com/biglinuxviet
+• 🤝 Community & Feedback / Cộng đồng & Phản hồi
 
 • *If you find this project helpful, please click **Star** at the top to support future updates! / Nếu thấy dự án hữu ích, hãy nhấn **Star** ở góc trên để ủng hộ các bản cập nhật tiếp theo!*
