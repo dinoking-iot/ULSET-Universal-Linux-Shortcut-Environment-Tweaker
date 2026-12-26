@@ -1,73 +1,48 @@
-# 🖱️ Universal Linux Shortcut Environment Tweaker (ULSET) 🚀
+<div align="center">
+<h1>🖱 ULSET — Universal Linux Shortcut Environment Tweaker</h1>
+<p>
+<img src="https://img.shields.io/badge/Platform-BigLinux_%7C_Arch_%7C_KDE-1793D1?style=for-the-badge&logo=linux&logoColor=white" alt="Platform" />
+<img src="https://img.shields.io/badge/Runtime-Proton_%2B_Wine-7A0C2E?style=for-the-badge&logo=wine&logoColor=white" alt="Runtime" />
+<img src="https://img.shields.io/badge/Version-v1.0-blue?style=for-the-badge" alt="Version" />
+<img src="https://img.shields.io/badge/File_Manager-Dolphin_Context_Menu-1D99F3?style=for-the-badge&logo=kde&logoColor=white" alt="File Manager" />
+<img src="https://img.shields.io/badge/Stock_Wine-100%25_Preserved-brightgreen?style=for-the-badge" alt="Stock Wine" />
+</p>
+</div>
 
-> **Bring Windows-style "Send to Desktop (Create Shortcut)" with automatic `.exe` icon extraction to BigLinux & KDE/Linux — without touching your stock Wine setup.**  
-> *Mang tính năng chuột phải "Send to Desktop (Tạo Shortcut)" kèm tự động trích xuất icon file `.exe` chuẩn như Windows lên BigLinux & KDE/Linux — giữ nguyên vẹn cấu hình Wine gốc của bạn.*
+> EN: A silent right-click tool for BigLinux and KDE Plasma that creates Windows-style desktop shortcuts with automatic program icon extraction while keeping your stock Wine setup untouched.
 
+> VI: Công cụ chuột phải chạy ngầm cho BigLinux và KDE Plasma giúp tạo lối tắt ngoài màn hình như trên Windows, tự động tách biểu tượng từ phần mềm mà vẫn giữ nguyên cấu hình Wine gốc.
 
----
+📊 Technical Specs / Thông số kỹ thuật
 
-### 🔥 Overview / Tổng quan
+• Supported Distros / Hệ điều hành: Built primarily for BigLinux; compatible with Arch, Debian, Ubuntu, Mint, Fedora, Zorin, and Deepin (Tối ưu cho BigLinux; tương thích tốt với Arch, Debian, Ubuntu, Mint, Fedora, Zorin và Deepin)
 
-**ULSET** is a lightweight, silent cross-platform context menu engine designed specifically for **BigLinux** (and Arch, Debian, Ubuntu, Mint, Fedora, Zorin, Deepin) users who miss the effortless workflow of creating desktop shortcuts on Windows.  
-***ULSET** là công cụ tích hợp menu chuột phải gọn nhẹ, hoạt động âm thầm dành riêng cho người dùng **BigLinux** (cùng Arch, Debian, Ubuntu, Mint, Fedora, Zorin, Deepin) muốn giữ thói quen tạo shortcut ngoài màn hình Desktop nhanh gọn như trên Windows.*
+• File Manager / Trình quản lý tệp: Direct integration inside KDE Dolphin right-click menu (Tích hợp trực tiếp vào menu chuột phải của trình quản lý tệp KDE Dolphin)
 
-Unlike heavy third-party wrappers, ULSET preserves your **stock Wine** environment while automatically extracting high-res icons from Windows `.exe` binaries and matching native icons for documents, images, and media.  
-*Khác với các trình quản lý cồng kềnh, ULSET bảo toàn nguyên vẹn môi trường **Wine gốc**, đồng thời tự động trích xuất icon sắc nét từ file `.exe` của Windows và gán đúng biểu tượng hệ thống cho các file tài liệu, hình ảnh.*
+• Launch Priority / Thứ tự ưu tiên chạy: Automatically selects Proton first, falls back to Wine, and uses native launch for standard documents (Tự động ưu tiên chạy qua Proton, kế đến là Wine, và mở trực tiếp với tệp tài liệu thông thường)
 
----
+• Stock Wine Safety / Bảo toàn Wine gốc: Never forces upgrades or overwrites existing Wine prefixes (Tuyệt đối không ép nâng cấp hay ghi đè dữ liệu Wine hiện có)
 
-### ✨ Key Features / Tính năng nổi bật
+✨ Key Highlights / Điểm nổi bật
 
-* 🖱️ **One-Click "Send to Desktop" / Chuột phải "Gửi ra Desktop":**  
-  Adds a top-level **`Send to Desktop (Create Shortcut)` / `Gửi ra Desktop (Tạo Shortcut)`** action directly inside the KDE Dolphin right-click menu for any file type (`MimeType=all/all`).  
-  *Thêm trực tiếp tùy chọn **`Send to Desktop (Create Shortcut)` / `Gửi ra Desktop (Tạo Shortcut)`** ngay trên menu chuột phải của trình quản lý file Dolphin cho mọi định dạng tệp.*
+• Instant Desktop Links / Tạo nhanh lối tắt: Adds a right-click action inside Dolphin to place any file on your screen. (Thêm nút chuột phải trong Dolphin để đưa mọi tệp ra màn hình chính.)
 
-* 🎨 **Smart `.exe` Icon Extractor / Tự động trích xuất Icon từ file `.exe`:**  
-  Automatically uses `wrestool` & `icotool` (`icoutils`) to extract embedded icons from Windows `.exe` files into `~/.local/share/icons/` and binds them to `wine` execution paths.  
-  *Tự động dùng `wrestool` & `icotool` (`icoutils`) để tách icon gốc bên trong file `.exe` của Windows lưu vào `~/.local/share/icons/` và gắn thẳng lệnh chạy qua `wine`.*
+• Auto Icon Extraction / Tự tách biểu tượng: Pulls sharp graphics from Windows binaries and matches standard icons for documents and media. (Lấy hình ảnh sắc nét từ tệp Windows và gán biểu tượng chuẩn cho tài liệu, đa phương tiện.)
 
-* 📄 **Universal File Type Support / Hỗ trợ mọi định dạng tài liệu & media:**  
-  Smartly assigns native XDG icons (`x-office-document`, `application-pdf`, `image-x-generic`, etc.) and binds `xdg-open` for `.docx`, `.xlsx`, `.pptx`, `.pdf`, `.jpg`, `.png`, and `.txt` files.  
-  *Tự động nhận diện và gán biểu tượng chuẩn (`x-office-document`, `application-pdf`, `image-x-generic`...) kèm lệnh mở mặc định `xdg-open` cho các file `.docx`, `.xlsx`, `.pptx`, `.pdf`, `.jpg`, `.png`, `.txt`.*
+• Clean Wine Setup / Giữ nguyên Wine gốc: Leaves your existing Wine configuration intact and only adds missing dependencies when needed. (Không làm thay đổi cấu hình Wine sẵn có và chỉ bổ sung gói cần thiết khi máy thiếu.)
 
-* 🛡️ **100% Stock Wine Preservation / Bảo toàn nguyên vẹn Wine gốc:**  
-  Never forces unwanted Wine upgrades, removals, or prefix overwrites—only installs `wine` and `icoutils` silently if completely missing.  
-  *Tuyệt đối không ép nâng cấp, gỡ bỏ hay ghi đè prefix Wine hiện có — chỉ âm thầm cài đặt `wine` và `icoutils` nếu máy chưa có.*
+• Bilingual Terminal UI / Giao diện dòng lệnh song ngữ: Opens an interactive menu on double-click with duplicate protection and one-key removal. (Tự mở bảng chọn song ngữ khi nhấp đúp, tránh cài trùng và hỗ trợ gỡ sạch bằng một phím.)
 
-* 🎛️ **Bilingual Anti-Conflict Control Panel / Bảng điều khiển song ngữ chống xung đột:**  
-  Features an interactive terminal UI (auto-spawns `konsole`, `qterminal`, `gnome-terminal`, or `xterm` when double-clicked) with smart state locking to prevent duplicate installations, plus a clean 1-click removal option.  
-  *Tích hợp giao diện điều khiển song ngữ trực quan (tự động mở `konsole`, `qterminal`, `gnome-terminal` hoặc `xterm` khi nhấp đúp), khóa trạng thái thông minh tránh cài trùng lặp và hỗ trợ gỡ bỏ sạch sẽ chỉ với 1 phím bấm.*
+• Diagnostic Logs / Nhật ký kiểm tra: Saves structured activity records inside your Documents folder for easy troubleshooting. (Lưu lịch sử hoạt động trong thư mục Documents để dễ dàng kiểm tra khi cần.)
 
-* 📊 **Background Diagnostic Daemon / Tiến trình ngầm theo dõi gỡ lỗi:**  
-  Includes a lightweight background logger (`ulset_shortcut_daemon`) and structured JSON patch tracking under `~/Documents/ULSET_Logs/`.  
-  *Đi kèm tiến trình ngầm ghi nhật ký (`ulset_shortcut_daemon`) và lịch sử bản vá JSON lưu tại `~/Documents/ULSET_Logs/` giúp dễ dàng kiểm tra khi cần.*
+<div align="center">
+<a href="https://github.com/dinoking-iot/ULSET-Universal-Linux-Shortcut-Environment-Tweaker/releases/latest">
+<img src="https://img.shields.io/badge/DOWNLOAD_LATEST_RELEASE-GitHub_Releases-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download Latest Release" />
+</a>
+</div>
 
----
+🚀 Installation Guide / Hướng dẫn cài đặt
 
-### 🚀 How to Use / Hướng dẫn sử dụng
-
-```bash
-# 1. Make the script executable / Cấp quyền thực thi cho script
-chmod +x menushortcut.sh
-
-# 2. Launch the interactive control panel (or simply double-click it!)
-# Mở bảng điều khiển tương tác (hoặc đơn giản là nhấp đúp vào file!)
-./menushortcut.sh
-
-```
-
-* Press **`1`** to install & activate **"Send to Desktop (Create Shortcut)"** (Dolphin restarts automatically to apply).  
-  *Nhấn phím **`1`** để cài đặt & kích hoạt **"Gửi ra Desktop (Tạo Shortcut)"** (Dolphin sẽ tự làm mới để áp dụng ngay).*
-* Press **`2`** to cleanly remove the context menu without affecting Wine or existing shortcuts.  
-  *Nhấn phím **`2`** để gỡ bỏ sạch sẽ menu chuột phải mà không làm ảnh hưởng đến Wine hay các shortcut đã tạo.*
-
-Shortcuts are created based on the following order of system priority:
-1. proton
-2. wine
-3. normal
-
-   
-   Download
-   
-   https://github.com/dinoking-iot/ULSET-Universal-Linux-Shortcut-Environment-Tweaker/releases/tag/ULSETv1up17122026
-  
+1. Download Package / Tải gói cài đặt: Grab the latest menushortcut.sh script from the Releases section on the right sidebar. (Tải tệp kịch bản mới nhất từ mục Releases phía cột bên phải.)
+2. Launch Menu / Mở bảng điều khiển: Double-click the downloaded file in Dolphin, or run chmod +x menushortcut.sh && ./menushortcut.sh inside a terminal. (Nhấp đúp tệp vừa tải trong Dolphin, hoặc cấp quyền thực thi và chạy qua cửa sổ dòng lệnh.)
+3. Apply or Remove / Cài đặt hoặc Gỡ bỏ: Press 1 to activate the right-click option, or press 2 to clean it up without touching Wine. (Nhấn phím 1 để kích hoạt menu chuột phải, hoặc phím 2 để gỡ bỏ hoàn toàn.)
