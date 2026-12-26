@@ -13,7 +13,11 @@
 
 > VI: Công cụ chuột phải chạy ngầm cho BigLinux và KDE Plasma giúp tạo lối tắt ngoài màn hình như trên Windows, tự động tách biểu tượng từ phần mềm mà vẫn giữ nguyên cấu hình Wine gốc.
 
+---
+
 📊 Technical Specs / Thông số kỹ thuật
+
+---
 
 • Supported Distros / Hệ điều hành: Built primarily for BigLinux; compatible with Arch, Debian, Ubuntu, Mint, Fedora, Zorin, and Deepin (Tối ưu cho BigLinux; tương thích tốt với Arch, Debian, Ubuntu, Mint, Fedora, Zorin và Deepin)
 
@@ -23,7 +27,11 @@
 
 • Stock Wine Safety / Bảo toàn Wine gốc: Never forces upgrades or overwrites existing Wine prefixes (Tuyệt đối không ép nâng cấp hay ghi đè dữ liệu Wine hiện có)
 
+---
+
 ✨ Key Highlights / Điểm nổi bật
+
+---
 
 • Instant Desktop Links / Tạo nhanh lối tắt: Adds a right-click action inside Dolphin to place any file on your screen. (Thêm nút chuột phải trong Dolphin để đưa mọi tệp ra màn hình chính.)
 
@@ -41,7 +49,11 @@
 </a>
 </div>
 
+---
+
 🚀 Installation Guide / Hướng dẫn cài đặt
+
+---
 
 1. Download Package / Tải gói cài đặt: Grab the latest menushortcut.sh script from the Releases section on the right sidebar. (Tải tệp kịch bản mới nhất từ mục Releases phía cột bên phải.)
 2. Launch Menu / Mở bảng điều khiển: Double-click the downloaded file in Dolphin, or run chmod +x menushortcut.sh && ./menushortcut.sh inside a terminal. (Nhấp đúp tệp vừa tải trong Dolphin, hoặc cấp quyền thực thi và chạy qua cửa sổ dòng lệnh.)
