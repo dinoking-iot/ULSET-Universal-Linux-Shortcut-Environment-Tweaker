@@ -3,7 +3,7 @@
 <p>
 <img src="https://img.shields.io/badge/Platform-BigLinux_%7C_Arch_%7C_KDE-1793D1?style=for-the-badge&logo=linux&logoColor=white" alt="Platform" />
 <img src="https://img.shields.io/badge/Runtime-Proton_%2B_Wine-7A0C2E?style=for-the-badge&logo=wine&logoColor=white" alt="Runtime" />
-<img src="https://img.shields.io/badge/Version-v1.0-blue?style=for-the-badge" alt="Version" />
+<img src="https://img.shields.io/github/v/release/dinoking-iot/ulset-universal-linux-shortcut-environment-tweaker?style=for-the-badge&label=Version&color=blue&display_name=release" alt="Version" />
 <img src="https://img.shields.io/badge/File_Manager-Dolphin_Context_Menu-1D99F3?style=for-the-badge&logo=kde&logoColor=white" alt="File Manager" />
 <img src="https://img.shields.io/badge/Stock_Wine-100%25_Preserved-brightgreen?style=for-the-badge" alt="Stock Wine" />
 </p>
