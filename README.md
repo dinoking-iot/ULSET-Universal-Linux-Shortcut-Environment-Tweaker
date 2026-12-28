@@ -53,6 +53,8 @@
 2. Launch Menu / Mở bảng điều khiển: Double-click the downloaded file in Dolphin, or run chmod +x menushortcut.sh && ./menushortcut.sh inside a terminal. (Nhấp đúp tệp vừa tải trong Dolphin, hoặc cấp quyền thực thi và chạy qua cửa sổ dòng lệnh.)
 3. Apply or Remove / Cài đặt hoặc Gỡ bỏ: Press 1 to activate the right-click option, or press 2 to clean it up without touching Wine. (Nhấn phím 1 để kích hoạt menu chuột phải, hoặc phím 2 để gỡ bỏ hoàn toàn.)
 
+---
+
 <div align="center">
 <a href="https://github.com/dinoking-iot/ULSET-Universal-Linux-Shortcut-Environment-Tweaker/releases/latest">
 <img src="https://img.shields.io/badge/DOWNLOAD_LATEST_RELEASE-GitHub_Releases-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download Latest Release" />
@@ -60,6 +62,7 @@
 </div>
 
 ---
+
 • 🤝 Community & Feedback / Cộng đồng & Phản hồi
 
 • *If you find this project helpful, please click **Star** at the top to support future updates! / Nếu thấy dự án hữu ích, hãy nhấn **Star** ở góc trên để ủng hộ các bản cập nhật tiếp theo!*
